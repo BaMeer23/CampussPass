@@ -1,0 +1,6 @@
+{
+  "name": "CampusPass Event & Attendance Hub",
+  "description": "School department event registration, dual-phase IN/OUT QR attendance tracker, and interactive calendar attendance logs with real-time analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
