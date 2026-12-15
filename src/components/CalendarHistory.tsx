@@ -155,7 +155,9 @@ export const CalendarHistory: React.FC<CalendarHistoryProps> = ({
         const matchTitle = (item.title || '').toLowerCase().includes(q);
         const matchDept = (item.department || '').toLowerCase().includes(q);
         const matchVenue = (item.venue || '').toLowerCase().includes(q);
-        if (!matchTitle && !matchDept && !matchVenue) return false;
+        const matchYear = (item.targetYearLevels || '').toLowerCase().includes(q);
+        const matchSection = (item.targetSections || '').toLowerCase().includes(q);
+        if (!matchTitle && !matchDept && !matchVenue && !matchYear && !matchSection) return false;
       }
       return true;
     });
@@ -544,8 +546,15 @@ export const CalendarHistory: React.FC<CalendarHistoryProps> = ({
                         <span>{ev.venue}</span>
                       </div>
 
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {ev.targetYearLevels || 'All Year Levels'} · <span className="font-mono">{ev.targetSections || 'All Sections'}</span>
+                      </div>
+
                       <div className="flex items-center justify-between pt-1.5 text-[11px] text-slate-600 dark:text-slate-300 border-t border-slate-200/60 dark:border-slate-800">
-                        <span>Join Code: <strong className="font-mono text-indigo-600 dark:text-indigo-400">{ev.joinCode}</strong></span>
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>In: <strong className="font-mono text-emerald-600 dark:text-emerald-400">{ev.joinCode}</strong></span>
+                          <span>Out: <strong className="font-mono text-indigo-600 dark:text-indigo-400">{ev.timeOutCode || ev.joinCode}</strong></span>
+                        </span>
                         {onOpenProjector && (
                           <button
                             type="button"

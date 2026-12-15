@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Calendar,
   Clock,
@@ -7,14 +7,17 @@ import {
   Users,
   CheckCircle2,
   BookmarkCheck,
-  EyeOff
+  GraduationCap,
+  LogIn,
+  LogOut
 } from 'lucide-react';
-import { CampusEvent, EventPhase, StudentProfile } from '../types.js';
+import { AttendanceRecord, CampusEvent, EventPhase, StudentProfile } from '../types.js';
 
 interface EventsListProps {
   events: CampusEvent[];
   student: StudentProfile;
-  onCheckInEvent: (event: CampusEvent, phase: EventPhase) => void;
+  attendances?: AttendanceRecord[];
+  onCheckInEvent: (event: CampusEvent | undefined, phase: EventPhase) => void;
   onRefreshEvents: () => void;
   authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<globalThis.Response>;
   isOrganizerView?: boolean;
@@ -23,19 +26,42 @@ interface EventsListProps {
 export const EventsList: React.FC<EventsListProps> = ({
   events,
   student,
+  attendances = [],
   onCheckInEvent,
+  onRefreshEvents,
   authFetch,
   isOrganizerView = false
 }) => {
   const [filter, setFilter] = useState<'all' | 'active' | 'upcoming'>('all');
   const [registeringId, setRegisteringId] = useState<string | null>(null);
-  const [registeredIds, setRegisteredIds] = useState<Set<string>>(new Set());
+  const [registeredIds, setRegisteredIds] = useState<Set<string>>(() => {
+    return new Set(events.filter(ev => ev.isRegistered).map(ev => ev.id));
+  });
   const [regMessage, setRegMessage] = useState<{ id: string; text: string } | null>(null);
   const [heroImageError, setHeroImageError] = useState(false);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const timedInEventIds = new Set(
+    attendances
+      .filter(a => Boolean(a.timeIn) && a.studentId.toLowerCase() === (student.studentId || '').toLowerCase())
+      .map(a => a.eventId)
+  );
+
+  // Sync reservation state from server-loaded events whenever events or signed-in student change
+  useEffect(() => {
+    setRegisteredIds(new Set(events.filter(ev => ev.isRegistered || ev.hasTimedIn).map(ev => ev.id)));
+  }, [events, student.studentId]);
+
+  useEffect(() => {
+    setRegMessage(null);
+  }, [student.studentId]);
+
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
   const handleRegister = async (event: CampusEvent) => {
+    if (event.isRegistered || event.hasTimedIn || registeredIds.has(event.id) || timedInEventIds.has(event.id)) {
+      return;
+    }
     setRegisteringId(event.id);
     setRegMessage(null);
     try {
@@ -56,8 +82,14 @@ export const EventsList: React.FC<EventsListProps> = ({
       if (res.ok && data.success) {
         setRegisteredIds(prev => new Set(prev).add(event.id));
         setRegMessage({ id: event.id, text: 'Pre-registration confirmed. Your seat is reserved.' });
+        onRefreshEvents();
       } else {
-        setRegMessage({ id: event.id, text: data.message || 'Already registered' });
+        const msg = String(data.message || 'Already registered');
+        if (res.status === 400 && /already registered/i.test(msg)) {
+          setRegisteredIds(prev => new Set(prev).add(event.id));
+          onRefreshEvents();
+        }
+        setRegMessage({ id: event.id, text: msg });
       }
     } catch {
       setRegMessage({ id: event.id, text: 'Registration failed. Try again.' });
@@ -66,14 +98,42 @@ export const EventsList: React.FC<EventsListProps> = ({
     }
   };
 
-  const filteredEvents = events.filter(ev => {
+  const eligibleEvents = isOrganizerView
+    ? events
+    : events.filter(ev => {
+        const yearTarget = (ev.targetYearLevels || 'All Year Levels').trim();
+        const isAllYears =
+          !yearTarget ||
+          yearTarget.toLowerCase() === 'all' ||
+          yearTarget.toLowerCase() === 'all year levels';
+        if (!isAllYears) {
+          const allowedYears = yearTarget.split(',').map(y => y.trim().toLowerCase()).filter(Boolean);
+          if (!allowedYears.includes((student.yearLevel || '').trim().toLowerCase())) {
+            return false;
+          }
+        }
+        const secTarget = (ev.targetSections || 'All Sections').trim();
+        const isAllSections =
+          !secTarget ||
+          secTarget.toLowerCase() === 'all' ||
+          secTarget.toLowerCase() === 'all sections';
+        if (!isAllSections) {
+          const allowedSecs = secTarget.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+          if (!allowedSecs.includes((student.section || '').trim().toLowerCase())) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+  const filteredEvents = eligibleEvents.filter(ev => {
     const isLive = ev.inWindowActive || ev.outWindowActive;
     if (filter === 'active') return isLive;
     if (filter === 'upcoming') return !isLive;
     return true;
   });
 
-  const liveEventsCount = events.filter(e => e.inWindowActive || e.outWindowActive).length;
+  const liveEventsCount = eligibleEvents.filter(e => e.inWindowActive || e.outWindowActive).length;
 
   return (
     <div className="space-y-6 sm:space-y-8">
@@ -105,26 +165,35 @@ export const EventsList: React.FC<EventsListProps> = ({
           </h1>
 
           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-xl">
-            Register for school events and club assemblies, scan projected QR codes for Time-In and Time-Out windows, and maintain verified attendance records.
+            Register for school events and department assemblies, scan projected QR codes for Time-In and Time-Out windows, and maintain verified attendance records.
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
             {!isOrganizerView && (
-              <button
-                type="button"
-                onClick={() => {
-                  const activeEv = events.find(e => e.inWindowActive || e.outWindowActive);
-                  if (activeEv) {
-                    onCheckInEvent(activeEv, activeEv.inWindowActive ? 'IN' : 'OUT');
-                  } else if (events[0]) {
-                    onCheckInEvent(events[0], 'IN');
-                  }
-                }}
-                className="px-4 py-2.5 text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-lg shadow-xs transition-colors flex items-center gap-2 active:scale-95 whitespace-nowrap cursor-pointer"
-              >
-                <QrCode className="w-4 h-4 text-indigo-600" />
-                <span>Launch Quick QR Scanner</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const activeInEv = events.find(e => e.inWindowActive);
+                    onCheckInEvent(activeInEv, 'IN');
+                  }}
+                  className="px-4 py-2.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg shadow-xs transition-colors flex items-center gap-2 active:scale-95 whitespace-nowrap cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>Time-In</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const activeOutEv = events.find(e => e.outWindowActive);
+                    onCheckInEvent(activeOutEv, 'OUT');
+                  }}
+                  className="px-4 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg shadow-xs transition-colors flex items-center gap-2 active:scale-95 whitespace-nowrap cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Time-Out</span>
+                </button>
+              </div>
             )}
 
             <span className="text-xs text-slate-300 flex items-center gap-1.5">
@@ -159,7 +228,7 @@ export const EventsList: React.FC<EventsListProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            All Events ({events.length})
+            All Events ({eligibleEvents.length})
           </button>
           <button
             type="button"
@@ -191,29 +260,37 @@ export const EventsList: React.FC<EventsListProps> = ({
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center space-y-3">
           <Calendar className="w-8 h-8 text-slate-400 dark:text-slate-500 mx-auto" />
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            No events match this filter
+            {eligibleEvents.length === 0 ? 'No events available for your year level' : 'No events match this filter'}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Switch to All Events to view the complete campus schedule.
+            {eligibleEvents.length === 0
+              ? isOrganizerView
+                ? 'New events will appear here once created by an organizer.'
+                : `Events matching ${student.yearLevel} (${student.section}) will appear here once published.`
+              : 'Switch to All Events to view the complete campus schedule.'}
           </p>
-          <button
-            type="button"
-            onClick={() => setFilter('all')}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-indigo-600 text-white hover:bg-slate-800 dark:hover:bg-indigo-500 transition-colors cursor-pointer"
-          >
-            Show All Events
-          </button>
+          {eligibleEvents.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilter('all')}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-indigo-600 text-white hover:bg-slate-800 dark:hover:bg-indigo-500 transition-colors cursor-pointer"
+            >
+              Show All Events
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredEvents.map((ev) => {
             const isToday = ev.date === todayStr;
-            const isRegistered = registeredIds.has(ev.id);
+            const hasTimedIn = Boolean(ev.hasTimedIn) || timedInEventIds.has(ev.id);
+            const isRegistered = Boolean(ev.isRegistered) || registeredIds.has(ev.id) || hasTimedIn;
             const totalCapacity = ev.capacity ?? 200;
             const timedIn = ev.timedInCount ?? 0;
             const remainingSeats =
               ev.remainingCapacity !== undefined ? ev.remainingCapacity : Math.max(0, totalCapacity - timedIn);
-            const fillPct = totalCapacity > 0 ? Math.min(100, Math.round((timedIn / totalCapacity) * 100)) : 0;
+            const occupiedSeats = Math.max(0, totalCapacity - remainingSeats);
+            const fillPct = totalCapacity > 0 ? Math.min(100, Math.round((occupiedSeats / totalCapacity) * 100)) : 0;
 
             return (
               <div
@@ -284,22 +361,26 @@ export const EventsList: React.FC<EventsListProps> = ({
                         <span className="truncate">{ev.venue}</span>
                       </div>
 
-                      {/* Join Code & Capacity */}
+                      <div className="flex items-start gap-2">
+                        <GraduationCap className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0 mt-0.5" />
+                        <span className="leading-snug">
+                          <span className="font-medium text-slate-700 dark:text-slate-200">
+                            {ev.targetYearLevels || 'All Year Levels'}
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-600 mx-1.5" aria-hidden="true">·</span>
+                          <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                            {ev.targetSections || 'All Sections'}
+                          </span>
+                        </span>
+                      </div>
+
+                      {/* Seat Capacity (No Join Code Shown to Students) */}
                       <div className="pt-1 space-y-2">
                         <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                          {ev.showJoinCodeToStudents !== false ? (
-                            <span>
-                              Code:{' '}
-                              <strong className="font-mono text-slate-900 dark:text-slate-100 font-bold">
-                                {ev.joinCode}
-                              </strong>
-                            </span>
-                          ) : (
-                            <span className="text-slate-400 dark:text-slate-500 flex items-center gap-1">
-                              <EyeOff className="w-3.5 h-3.5" />
-                              <span>Scan QR at venue</span>
-                            </span>
-                          )}
+                          <span className="text-slate-400 dark:text-slate-500 flex items-center gap-1">
+                            <QrCode className="w-3.5 h-3.5" />
+                            <span>Scan QR or enter venue code</span>
+                          </span>
 
                           <div className="flex items-center gap-1.5 font-mono tabular-nums">
                             <Users className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
@@ -387,30 +468,40 @@ export const EventsList: React.FC<EventsListProps> = ({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => onCheckInEvent(ev, 'IN')}
-                        className="flex-1 py-2 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                        disabled
+                        className="flex-1 py-2 px-3 text-xs font-semibold text-slate-400 dark:text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-lg flex items-center justify-center gap-1.5 cursor-not-allowed"
                       >
                         <QrCode className="w-3.5 h-3.5" />
-                        <span>Check-In Pass</span>
+                        <span>Scanning Closed</span>
                       </button>
                     )}
 
                     <button
                       type="button"
                       onClick={() => handleRegister(ev)}
-                      disabled={registeringId === ev.id || isRegistered}
-                      className={`py-2 px-3 text-xs font-semibold rounded-lg border transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                      disabled={registeringId === ev.id || isRegistered || remainingSeats === 0}
+                      className={`py-2 px-3 text-xs font-semibold rounded-lg border transition-colors flex items-center justify-center gap-1 ${
                         isRegistered
-                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 cursor-default'
+                          : remainingSeats === 0
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer'
                       }`}
-                      title="RSVP / Pre-Register"
+                      title={
+                        isRegistered
+                          ? 'Seat Reserved (RSVP Confirmed)'
+                          : remainingSeats === 0
+                          ? 'Event is full'
+                          : 'RSVP / Pre-Register'
+                      }
                     >
                       {isRegistered ? (
                         <>
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                           <span>RSVP'd</span>
                         </>
+                      ) : remainingSeats === 0 ? (
+                        <span>Full</span>
                       ) : (
                         <>
                           <BookmarkCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />

@@ -5,14 +5,19 @@ export interface CampusEvent {
   title: string;
   description: string;
   department: string;
+  targetYearLevels?: string; // e.g. "All Year Levels" or "1st Year, 2nd Year"
+  targetSections?: string; // e.g. "All Sections" or "BSCS 3-A, BSIT 3-B"
   venue: string;
   date: string; // YYYY-MM-DD
   startTime: string; // HH:mm
   endTime: string; // HH:mm
-  joinCode: string; // e.g. "TECH26"
-  showJoinCodeToStudents?: boolean; // Controls whether join code is visible to students or hidden
+  joinCode: string; // 6-digit Time-In code
+  timeOutCode?: string; // 6-digit Time-Out code (distinct from joinCode)
+  showJoinCodeToStudents?: boolean; // Deprecated: codes are hidden from students
   inWindowActive: boolean;
   outWindowActive: boolean;
+  inManualOpen?: boolean;
+  inManualClosed?: boolean;
   inWindowStart?: string;
   inWindowEnd?: string;
   outWindowStart?: string;
@@ -20,7 +25,10 @@ export interface CampusEvent {
   requireInBeforeOut: boolean;
   capacity?: number;
   timedInCount?: number; // Number of students who have checked in (time-in)
-  remainingCapacity?: number; // Total capacity minus students timed-in
+  rsvpCount?: number; // Number of students who have RSVPed
+  remainingCapacity?: number; // Total capacity minus occupied seats (RSVPs + time-ins)
+  isRegistered?: boolean; // Whether current authenticated student has an existing RSVP or Time-In
+  hasTimedIn?: boolean; // Whether current authenticated student has already timed in
   bannerImage?: string;
   createdAt: string;
 }
@@ -32,6 +40,7 @@ export interface StudentProfile {
   yearLevel: string;
   department: string;
   email: string;
+  mustUpdateSectionYear?: boolean;
 }
 
 export interface StudentAccount extends StudentProfile {

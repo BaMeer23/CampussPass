@@ -1,20 +1,23 @@
 import React, { useState, useEffect } from 'react';
-import { X, User, QrCode, Check, Copy } from 'lucide-react';
+import { X, User, QrCode, Check, Copy, Lock } from 'lucide-react';
 import QRCode from 'qrcode';
 import { StudentProfile } from '../types.js';
+import { CAMPUS_DEPARTMENTS } from './DepartmentSelector.js';
 
 interface StudentProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
   profile: StudentProfile;
   onSaveProfile: (profile: StudentProfile) => Promise<{ success: boolean; message?: string }>;
+  availableSections: string[];
 }
 
 export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
   isOpen,
   onClose,
   profile,
-  onSaveProfile
+  onSaveProfile,
+  availableSections
 }) => {
   const [formData, setFormData] = useState<StudentProfile>(profile);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -53,9 +56,23 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setSaveError(null);
-    const result = await onSaveProfile(formData);
+    const trimmedEmail = formData.email.trim();
+    if (!formData.name.trim()) {
+      setSaveError('Please enter your full name.');
+      return;
+    }
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
+      setSaveError('Invalid email format. Please enter a valid email address.');
+      return;
+    }
+    setSaving(true);
+    const result = await onSaveProfile({
+      ...formData,
+      section: profile.section,
+      yearLevel: profile.yearLevel,
+      email: trimmedEmail
+    });
     setSaving(false);
     if (result.success) {
       onClose();
@@ -142,10 +159,11 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="profile-full-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Full Name *
                 </label>
                 <input
+                  id="profile-full-name"
                   type="text"
                   required
                   value={formData.name}
@@ -158,55 +176,65 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Section *
+                <label htmlFor="profile-section" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-slate-400" />
+                  <span>Section (Locked)</span>
                 </label>
                 <input
+                  id="profile-section"
                   type="text"
-                  required
-                  value={formData.section}
-                  onChange={e => setFormData({ ...formData, section: e.target.value })}
-                  placeholder="e.g. BSCS 3-A"
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                  readOnly
+                  value={profile.section}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 font-mono cursor-not-allowed"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Year Level *
+                <label htmlFor="profile-year-level" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-slate-400" />
+                  <span>Year Level (Locked)</span>
                 </label>
-                <select
-                  value={formData.yearLevel}
-                  onChange={e => setFormData({ ...formData, yearLevel: e.target.value })}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                >
-                  <option value="1st Year">1st Year</option>
-                  <option value="2nd Year">2nd Year</option>
-                  <option value="3rd Year">3rd Year</option>
-                  <option value="4th Year">4th Year</option>
-                  <option value="Graduate / Postgrad">Graduate / Postgrad</option>
-                </select>
+                <input
+                  id="profile-year-level"
+                  type="text"
+                  readOnly
+                  value={profile.yearLevel}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                />
               </div>
+              <p className="col-span-full -mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                Section and Year Level are fixed after registration. They can only be updated when an administrator sends an update pop-up.
+                {availableSections.length === 0 ? ' (No admin sections configured yet.)' : ''}
+              </p>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                College / Department
+              <label htmlFor="profile-department" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Department / College *
               </label>
-              <input
-                type="text"
+              <select
+                id="profile-department"
                 value={formData.department}
                 onChange={e => setFormData({ ...formData, department: e.target.value })}
-                placeholder="e.g. College of Computer Studies"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-              />
+              >
+                {CAMPUS_DEPARTMENTS.map(dept => (
+                  <option key={dept} value={dept}>
+                    {dept}
+                  </option>
+                ))}
+                {!CAMPUS_DEPARTMENTS.includes(formData.department) && formData.department && (
+                  <option value={formData.department}>{formData.department}</option>
+                )}
+              </select>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="profile-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Institutional Email
               </label>
               <input
+                id="profile-email"
                 type="email"
                 value={formData.email}
                 onChange={e => setFormData({ ...formData, email: e.target.value })}

@@ -8,15 +8,17 @@ import {
   Printer,
   X,
   FileCheck2,
-  ArrowRight
+  ArrowRight,
+  LogIn,
+  LogOut
 } from 'lucide-react';
-import { AttendanceRecord, StudentProfile } from '../types.js';
+import { AttendanceRecord, EventPhase, StudentProfile } from '../types.js';
 
 interface StudentAttendanceLogsProps {
   attendances: AttendanceRecord[];
   student: StudentProfile;
   onBrowseEvents: () => void;
-  onOpenCheckIn: () => void;
+  onOpenCheckIn: (phase: EventPhase) => void;
 }
 
 export const StudentAttendanceLogs: React.FC<StudentAttendanceLogsProps> = ({
@@ -133,11 +135,19 @@ export const StudentAttendanceLogs: React.FC<StudentAttendanceLogsProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onOpenCheckIn}
-            className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            onClick={() => onOpenCheckIn('IN')}
+            className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Clock className="w-3.5 h-3.5" />
-            <span>Time-In / Out</span>
+            <LogIn className="w-3.5 h-3.5" />
+            <span>Time-In</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenCheckIn('OUT')}
+            className="px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Time-Out</span>
           </button>
         </div>
       </div>

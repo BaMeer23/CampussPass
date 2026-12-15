@@ -7,6 +7,7 @@ import { AdminDashboard } from './components/AdminDashboard.js';
 import { StudentProfileModal } from './components/StudentProfileModal.js';
 import { CheckInModal } from './components/CheckInModal.js';
 import { ProjectorQRModal } from './components/ProjectorQRModal.js';
+import { SectionYearUpdateModal } from './components/SectionYearUpdateModal.js';
 import { AuthScreen, AuthSuccessPayload } from './components/AuthScreen.js';
 import { useTheme } from './hooks/useTheme.js';
 import {
@@ -28,10 +29,11 @@ export default function App() {
   const [student, setStudent] = useState<StudentProfile | null>(null);
   const [organization, setOrganization] = useState<PublicOrganization | null>(null);
 
-  // Events & Attendances
+  // Events, Attendances & Admin-Managed Sections
   const [events, setEvents] = useState<CampusEvent[]>([]);
   const [attendances, setAttendances] = useState<AttendanceRecord[]>([]);
   const [allAttendances, setAllAttendances] = useState<AttendanceRecord[]>([]);
+  const [sections, setSections] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
 
   // Modals state
@@ -47,6 +49,11 @@ export default function App() {
       if (authToken) {
         headers.set('Authorization', `Bearer ${authToken}`);
       }
+      const now = new Date();
+      const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const localTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      headers.set('X-Client-Local-Date', localDate);
+      headers.set('X-Client-Local-Time', localTime);
       return fetch(input, { ...init, headers });
     },
     [authToken]
@@ -65,6 +72,33 @@ export default function App() {
       console.error('Failed to fetch events:', err);
     }
   }, [authToken, authFetch]);
+
+  // Fetch admin-managed sections
+  const fetchSections = useCallback(async () => {
+    try {
+      const res = await fetch('/api/sections');
+      const data = await res.json();
+      if (res.ok && data.success && Array.isArray(data.sections)) {
+        setSections(data.sections);
+      }
+    } catch (err) {
+      console.error('Failed to fetch sections:', err);
+    }
+  }, []);
+
+  // Fetch current student profile (including admin-requested update flag)
+  const fetchStudentProfile = useCallback(async () => {
+    if (!authToken || authRole !== 'student') return;
+    try {
+      const res = await authFetch('/api/auth/student/me');
+      const data = await res.json();
+      if (res.ok && data.success && data.student) {
+        setStudent(data.student);
+      }
+    } catch {
+      // ignore background sync errors
+    }
+  }, [authToken, authRole, authFetch]);
 
   // Fetch student attendance records
   const fetchStudentAttendance = useCallback(
@@ -99,6 +133,10 @@ export default function App() {
 
   // Load workspace data after authentication
   useEffect(() => {
+    fetchSections();
+  }, [fetchSections]);
+
+  useEffect(() => {
     if (!authToken || !authRole) {
       setEvents([]);
       setAttendances([]);
@@ -110,7 +148,7 @@ export default function App() {
     let mounted = true;
     setLoading(true);
 
-    const tasks: Promise<void>[] = [fetchEvents()];
+    const tasks: Promise<void>[] = [fetchEvents(), fetchSections()];
     if (authRole === 'student' && student?.studentId) {
       tasks.push(fetchStudentAttendance(student.studentId));
     }
@@ -125,7 +163,19 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [authToken, authRole, student?.studentId, fetchEvents, fetchStudentAttendance, fetchAllAttendances]);
+  }, [authToken, authRole, student?.studentId, fetchEvents, fetchSections, fetchStudentAttendance, fetchAllAttendances]);
+
+  // Periodically refresh events & student update status
+  useEffect(() => {
+    if (!authToken) return;
+    const intervalId = window.setInterval(() => {
+      fetchEvents();
+      if (authRole === 'student') {
+        fetchStudentProfile();
+      }
+    }, 15000);
+    return () => window.clearInterval(intervalId);
+  }, [authToken, authRole, fetchEvents, fetchStudentProfile]);
 
   const handleAuthenticated = (payload: AuthSuccessPayload) => {
     setAuthToken(payload.token);
@@ -273,8 +323,11 @@ export default function App() {
         authRole={authRole}
         student={student}
         organization={organization}
-        onOpenProfile={() => setIsProfileOpen(true)}
-        onOpenCheckIn={() => handleTriggerCheckIn()}
+        onOpenProfile={() => {
+          fetchSections();
+          setIsProfileOpen(true);
+        }}
+        onOpenCheckIn={(phase) => handleTriggerCheckIn(undefined, phase)}
         onLogout={handleLogout}
         isAdmin={isAdmin}
         isDark={isDark}
@@ -296,6 +349,7 @@ export default function App() {
               <EventsList
                 events={events}
                 student={organizerDisplayProfile}
+                attendances={attendances}
                 onCheckInEvent={(ev, ph) => handleTriggerCheckIn(ev, ph)}
                 onRefreshEvents={fetchEvents}
                 authFetch={authFetch}
@@ -308,7 +362,7 @@ export default function App() {
                 attendances={attendances}
                 student={student}
                 onBrowseEvents={() => setCurrentTab('events')}
-                onOpenCheckIn={() => handleTriggerCheckIn()}
+                onOpenCheckIn={(phase) => handleTriggerCheckIn(undefined, phase)}
               />
             )}
 
@@ -332,6 +386,8 @@ export default function App() {
                 onExitAdmin={() => setCurrentTab('events')}
                 authFetch={authFetch}
                 organization={organization}
+                sections={sections}
+                onRefreshSections={fetchSections}
               />
             )}
           </>
@@ -344,7 +400,7 @@ export default function App() {
           <div className="flex items-center gap-2">
             <span className="font-bold text-slate-700 dark:text-slate-200">CampusPass Hub</span>
             <span aria-hidden="true">·</span>
-            <span>School Department & Club Attendance Enforcement</span>
+            <span>School Department Attendance Enforcement</span>
           </div>
         </div>
       </footer>
@@ -356,6 +412,7 @@ export default function App() {
           onClose={() => setIsProfileOpen(false)}
           profile={student}
           onSaveProfile={handleSaveProfile}
+          availableSections={sections}
         />
       )}
 
@@ -363,7 +420,6 @@ export default function App() {
         <CheckInModal
           isOpen={isCheckInOpen}
           onClose={() => setIsCheckInOpen(false)}
-          events={events}
           student={student}
           preSelectedEvent={checkInEvent}
           preSelectedPhase={checkInPhase}
@@ -379,6 +435,21 @@ export default function App() {
         onTogglePhase={handleTogglePhase}
         authFetch={authFetch}
       />
+
+      {authRole === 'student' && student && Boolean(student.mustUpdateSectionYear) && (
+        <SectionYearUpdateModal
+          isOpen={true}
+          student={student}
+          availableSections={sections}
+          authFetch={authFetch}
+          onUpdated={updatedStudent => {
+            setStudent(updatedStudent);
+            fetchEvents();
+            fetchStudentAttendance(updatedStudent.studentId);
+          }}
+          onLogout={handleLogout}
+        />
+      )}
 
     </div>
   );

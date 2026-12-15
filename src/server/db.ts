@@ -19,8 +19,61 @@ interface DatabaseData {
   registrations: EventRegistration[];
   students?: StudentAccount[];
   organizations?: OrganizationAccount[];
+  sections?: string[];
   adminPasscodeHash?: string;
   adminPin?: string; // Legacy field migrated on load to adminPasscodeHash
+}
+
+const SECTION_FORMAT_REGEX = /^[A-Za-z]{2,12}\s+[1-4]-[A-Za-z0-9]{1,4}$/;
+const YEAR_DIGIT_TO_LABEL: Record<string, string> = {
+  '1': '1st Year',
+  '2': '2nd Year',
+  '3': '3rd Year',
+  '4': '4th Year'
+};
+
+function getYearLevelFromSection(section: string): string | null {
+  const match = (section || '').trim().match(/^[A-Za-z]{2,12}\s+([1-4])-[A-Za-z0-9]{1,4}$/);
+  return match ? YEAR_DIGIT_TO_LABEL[match[1]] : null;
+}
+
+export function isEventEligibleForStudent(
+  event: Pick<CampusEvent, 'targetYearLevels' | 'targetSections'>,
+  student: Pick<StudentProfile, 'yearLevel' | 'section'>
+): boolean {
+  const yearTarget = (event.targetYearLevels || 'All Year Levels').trim();
+  const isAllYears =
+    !yearTarget ||
+    yearTarget.toLowerCase() === 'all' ||
+    yearTarget.toLowerCase() === 'all year levels';
+
+  if (!isAllYears) {
+    const allowedYears = yearTarget
+      .split(',')
+      .map(y => y.trim().toLowerCase())
+      .filter(Boolean);
+    if (!allowedYears.includes((student.yearLevel || '').trim().toLowerCase())) {
+      return false;
+    }
+  }
+
+  const sectionTarget = (event.targetSections || 'All Sections').trim();
+  const isAllSections =
+    !sectionTarget ||
+    sectionTarget.toLowerCase() === 'all' ||
+    sectionTarget.toLowerCase() === 'all sections';
+
+  if (!isAllSections) {
+    const allowedSections = sectionTarget
+      .split(',')
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (!allowedSections.includes((student.section || '').trim().toLowerCase())) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function hashSecret(secret: string): string {
@@ -92,6 +145,16 @@ export function generate6DigitCode(): string {
   return Math.floor(100000 + Math.random() * 900000).toString();
 }
 
+export function generateDistinct6DigitCode(excludeCode?: string): string {
+  const cleanExclude = (excludeCode || '').trim();
+  for (let i = 0; i < 20; i++) {
+    const candidate = generate6DigitCode();
+    if (candidate !== cleanExclude) return candidate;
+  }
+  const fallbackNum = ((parseInt(cleanExclude || '100000', 10) + 135791) % 900000) + 100000;
+  return String(fallbackNum);
+}
+
 export function sanitize6DigitCode(input?: string): string {
   if (!input) return generate6DigitCode();
   const digits = String(input).replace(/\D/g, '');
@@ -141,11 +204,30 @@ class FileDatabase {
             ev.joinCode = sanitize6DigitCode(ev.joinCode);
             changed = true;
           }
+          if (!ev.timeOutCode || !/^\d{6}$/.test(ev.timeOutCode) || ev.timeOutCode === ev.joinCode) {
+            ev.timeOutCode = ev.timeOutCode && /^\d{6}$/.test(ev.timeOutCode) && ev.timeOutCode !== ev.joinCode
+              ? ev.timeOutCode
+              : generateDistinct6DigitCode(ev.joinCode);
+            changed = true;
+          }
+          if (!ev.targetYearLevels) {
+            ev.targetYearLevels = 'All Year Levels';
+            changed = true;
+          }
+          if (!ev.targetSections) {
+            ev.targetSections = 'All Sections';
+            changed = true;
+          }
         });
       }
 
       if (!Array.isArray(this.data.students)) {
         this.data.students = [];
+        changed = true;
+      }
+
+      if (!Array.isArray(this.data.sections)) {
+        this.data.sections = [];
         changed = true;
       }
 
@@ -185,312 +267,12 @@ class FileDatabase {
   }
 
   private generateSeedData(): DatabaseData {
-    const today = new Date().toISOString().split('T')[0];
-    
-    // Dates relative to today
-    const d = new Date();
-    const dMinus2 = new Date(d);
-    dMinus2.setDate(d.getDate() - 2);
-    const dateMinus2 = dMinus2.toISOString().split('T')[0];
-
-    const dMinus5 = new Date(d);
-    dMinus5.setDate(d.getDate() - 5);
-    const dateMinus5 = dMinus5.toISOString().split('T')[0];
-
-    const dPlus2 = new Date(d);
-    dPlus2.setDate(d.getDate() + 2);
-    const datePlus2 = dPlus2.toISOString().split('T')[0];
-
-    const events: CampusEvent[] = [
-      {
-        id: 'ev-today-summit',
-        title: 'College Tech Symposium 2026: AI & Systems',
-        description: 'Annual technology symposium exploring edge machine learning, web standards, and campus cloud architectures.',
-        department: 'College of Computer Studies',
-        venue: 'Grand University Auditorium',
-        date: today,
-        startTime: '08:30',
-        endTime: '12:00',
-        joinCode: 'TECH26',
-        inWindowActive: true,
-        outWindowActive: false,
-        requireInBeforeOut: true,
-        capacity: 350,
-        bannerImage: '/assets/images/campus_tech_summit_1791403755027.jpg',
-        createdAt: new Date().toISOString(),
-      },
-      {
-        id: 'ev-today-assembly',
-        title: 'Student Council General Assembly',
-        description: 'Bi-annual department general assembly, committee reports, and student leadership open forum.',
-        department: 'College Student Council',
-        venue: 'Student Activity Hall 3',
-        date: today,
-        startTime: '13:30',
-        endTime: '17:00',
-        joinCode: 'SCA2026',
-        inWindowActive: false,
-        outWindowActive: true,
-        requireInBeforeOut: false,
-        capacity: 200,
-        createdAt: new Date().toISOString(),
-      },
-      {
-        id: 'ev-past-cybersec',
-        title: 'Cybersecurity & Ethical Hacking Workshop',
-        description: 'Hands-on practical security hardening, packet analysis, and secure code audit principles.',
-        department: 'Computer Science Dept',
-        venue: 'CS Laboratory 401',
-        date: dateMinus2,
-        startTime: '09:00',
-        endTime: '12:00',
-        joinCode: 'SEC401',
-        inWindowActive: false,
-        outWindowActive: false,
-        requireInBeforeOut: true,
-        capacity: 60,
-        createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
-      },
-      {
-        id: 'ev-past-robotics',
-        title: 'Robotics Club Autonomous Systems Demo',
-        description: 'Showcase of line-following rovers, microcontrollers, and IoT sensor arrays.',
-        department: 'Robotics & Automation Society',
-        venue: 'Engineering Makerspace',
-        date: dateMinus2,
-        startTime: '14:00',
-        endTime: '16:30',
-        joinCode: 'BOTS26',
-        inWindowActive: false,
-        outWindowActive: false,
-        requireInBeforeOut: true,
-        capacity: 80,
-        createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
-      },
-      {
-        id: 'ev-past-kickoff',
-        title: 'Department Welcome & Academic Kickoff',
-        description: 'Academic orientations, laboratory rules, club registrations, and faculty mentoring sessions.',
-        department: 'College of Computer Studies',
-        venue: 'Gymnasium & Multipurpose Court',
-        date: dateMinus5,
-        startTime: '08:00',
-        endTime: '11:30',
-        joinCode: 'KICK26',
-        inWindowActive: false,
-        outWindowActive: false,
-        requireInBeforeOut: true,
-        capacity: 500,
-        createdAt: new Date(Date.now() - 6 * 86400000).toISOString(),
-      },
-      {
-        id: 'ev-future-hackathon',
-        title: '48-Hour Campus Hackathon: Build the Future',
-        description: 'Flagship inter-collegiate hackathon with industry mentors and cash prizes for best campus solutions.',
-        department: 'Innovation & Incubation Hub',
-        venue: 'Tech Incubator Commons',
-        date: datePlus2,
-        startTime: '10:00',
-        endTime: '18:00',
-        joinCode: 'HACK48',
-        inWindowActive: false,
-        outWindowActive: false,
-        requireInBeforeOut: true,
-        capacity: 150,
-        createdAt: new Date().toISOString(),
-      }
-    ];
-
-    const defaultStudent = {
-      studentId: '2024-00142',
-      name: 'Alex Rivera',
-      section: 'BSCS 3-A',
-      yearLevel: '3rd Year',
-      department: 'College of Computer Studies',
-      email: 'alex.rivera@student.univ.edu'
-    };
-
-    const peers = [
-      { studentId: '2024-00109', name: 'Maya Lin', section: 'BSCS 3-A', yearLevel: '3rd Year', department: 'College of Computer Studies', email: 'maya.lin@student.univ.edu' },
-      { studentId: '2024-00215', name: 'Marcus Chen', section: 'BSIT 3-B', yearLevel: '3rd Year', department: 'College of Computer Studies', email: 'marcus.chen@student.univ.edu' },
-      { studentId: '2025-00084', name: 'Chloe Santos', section: 'BSCS 2-A', yearLevel: '2nd Year', department: 'College of Computer Studies', email: 'chloe.santos@student.univ.edu' },
-      { studentId: '2023-00331', name: 'David Kim', section: 'BSCpE 4-A', yearLevel: '4th Year', department: 'College of Engineering', email: 'david.kim@student.univ.edu' },
-      { studentId: '2026-00402', name: 'Sarah Alvarez', section: 'BSIS 1-B', yearLevel: '1st Year', department: 'Information Systems Dept', email: 'sarah.alvarez@student.univ.edu' },
-      { studentId: '2024-00188', name: 'Liam O’Connor', section: 'BSIT 3-B', yearLevel: '3rd Year', department: 'College of Computer Studies', email: 'liam.oc@student.univ.edu' },
-    ];
-
-    const attendances: AttendanceRecord[] = [
-      // Multiple events attended on dateMinus2 by Alex Rivera!
-      {
-        id: 'att-1',
-        eventId: 'ev-past-cybersec',
-        eventTitle: 'Cybersecurity & Ethical Hacking Workshop',
-        eventDate: dateMinus2,
-        eventVenue: 'CS Laboratory 401',
-        eventDepartment: 'Computer Science Dept',
-        studentId: defaultStudent.studentId,
-        name: defaultStudent.name,
-        section: defaultStudent.section,
-        yearLevel: defaultStudent.yearLevel,
-        department: defaultStudent.department,
-        email: defaultStudent.email,
-        timeIn: `${dateMinus2}T08:52:14.000Z`,
-        timeOut: `${dateMinus2}T12:05:40.000Z`,
-        inMethod: 'qr',
-        outMethod: 'qr',
-        status: 'completed',
-        remarks: 'Both IN and OUT completed on time.',
-        createdAt: `${dateMinus2}T08:52:14.000Z`,
-        updatedAt: `${dateMinus2}T12:05:40.000Z`,
-      },
-      {
-        id: 'att-2',
-        eventId: 'ev-past-robotics',
-        eventTitle: 'Robotics Club Autonomous Systems Demo',
-        eventDate: dateMinus2,
-        eventVenue: 'Engineering Makerspace',
-        eventDepartment: 'Robotics & Automation Society',
-        studentId: defaultStudent.studentId,
-        name: defaultStudent.name,
-        section: defaultStudent.section,
-        yearLevel: defaultStudent.yearLevel,
-        department: defaultStudent.department,
-        email: defaultStudent.email,
-        timeIn: `${dateMinus2}T13:58:02.000Z`,
-        timeOut: `${dateMinus2}T16:32:19.000Z`,
-        inMethod: 'code',
-        outMethod: 'qr',
-        status: 'completed',
-        remarks: 'Active participant in sensor telemetry.',
-        createdAt: `${dateMinus2}T13:58:02.000Z`,
-        updatedAt: `${dateMinus2}T16:32:19.000Z`,
-      },
-      // Event on dateMinus5
-      {
-        id: 'att-3',
-        eventId: 'ev-past-kickoff',
-        eventTitle: 'Department Welcome & Academic Kickoff',
-        eventDate: dateMinus5,
-        eventVenue: 'Gymnasium & Multipurpose Court',
-        eventDepartment: 'College of Computer Studies',
-        studentId: defaultStudent.studentId,
-        name: defaultStudent.name,
-        section: defaultStudent.section,
-        yearLevel: defaultStudent.yearLevel,
-        department: defaultStudent.department,
-        email: defaultStudent.email,
-        timeIn: `${dateMinus5}T07:55:10.000Z`,
-        timeOut: `${dateMinus5}T11:35:22.000Z`,
-        inMethod: 'qr',
-        outMethod: 'qr',
-        status: 'completed',
-        remarks: 'Attended general session and department breakout.',
-        createdAt: `${dateMinus5}T07:55:10.000Z`,
-        updatedAt: `${dateMinus5}T11:35:22.000Z`,
-      },
-      // Event today: Alex has already Checked In for the morning symposium!
-      {
-        id: 'att-4',
-        eventId: 'ev-today-summit',
-        eventTitle: 'College Tech Symposium 2026: AI & Systems',
-        eventDate: today,
-        eventVenue: 'Grand University Auditorium',
-        eventDepartment: 'College of Computer Studies',
-        studentId: defaultStudent.studentId,
-        name: defaultStudent.name,
-        section: defaultStudent.section,
-        yearLevel: defaultStudent.yearLevel,
-        department: defaultStudent.department,
-        email: defaultStudent.email,
-        timeIn: `${today}T08:28:11.000Z`,
-        timeOut: null,
-        inMethod: 'qr',
-        outMethod: null,
-        status: 'present_in',
-        remarks: 'Checked in via Entrance Gate 1 QR Scanner.',
-        createdAt: `${today}T08:28:11.000Z`,
-        updatedAt: `${today}T08:28:11.000Z`,
-      }
-    ];
-
-    // Add peer attendance for charts & analytics
-    let peerCounter = 5;
-    for (const peer of peers) {
-      attendances.push({
-        id: `att-${peerCounter++}`,
-        eventId: 'ev-today-summit',
-        eventTitle: 'College Tech Symposium 2026: AI & Systems',
-        eventDate: today,
-        eventVenue: 'Grand University Auditorium',
-        eventDepartment: 'College of Computer Studies',
-        studentId: peer.studentId,
-        name: peer.name,
-        section: peer.section,
-        yearLevel: peer.yearLevel,
-        department: peer.department,
-        email: peer.email,
-        timeIn: `${today}T08:35:00.000Z`,
-        timeOut: null,
-        inMethod: 'qr',
-        outMethod: null,
-        status: 'present_in',
-        createdAt: `${today}T08:35:00.000Z`,
-        updatedAt: `${today}T08:35:00.000Z`,
-      });
-
-      attendances.push({
-        id: `att-${peerCounter++}`,
-        eventId: 'ev-past-kickoff',
-        eventTitle: 'Department Welcome & Academic Kickoff',
-        eventDate: dateMinus5,
-        eventVenue: 'Gymnasium & Multipurpose Court',
-        eventDepartment: 'College of Computer Studies',
-        studentId: peer.studentId,
-        name: peer.name,
-        section: peer.section,
-        yearLevel: peer.yearLevel,
-        department: peer.department,
-        email: peer.email,
-        timeIn: `${dateMinus5}T08:02:11.000Z`,
-        timeOut: `${dateMinus5}T11:29:45.000Z`,
-        inMethod: 'qr',
-        outMethod: 'qr',
-        status: 'completed',
-        createdAt: `${dateMinus5}T08:02:11.000Z`,
-        updatedAt: `${dateMinus5}T11:29:45.000Z`,
-      });
-    }
-
-    const registrations: EventRegistration[] = [
-      {
-        id: 'reg-1',
-        eventId: 'ev-today-summit',
-        studentId: defaultStudent.studentId,
-        name: defaultStudent.name,
-        section: defaultStudent.section,
-        yearLevel: defaultStudent.yearLevel,
-        department: defaultStudent.department,
-        email: defaultStudent.email,
-        registeredAt: new Date(Date.now() - 48 * 3600000).toISOString()
-      },
-      {
-        id: 'reg-2',
-        eventId: 'ev-future-hackathon',
-        studentId: defaultStudent.studentId,
-        name: defaultStudent.name,
-        section: defaultStudent.section,
-        yearLevel: defaultStudent.yearLevel,
-        department: defaultStudent.department,
-        email: defaultStudent.email,
-        registeredAt: new Date(Date.now() - 12 * 3600000).toISOString()
-      }
-    ];
-
     return {
-      events,
-      attendances,
-      registrations,
+      events: [],
+      attendances: [],
+      registrations: [],
       students: [],
+      sections: [],
       organizations: getDefaultSavedOrganizations()
     };
   }
@@ -498,64 +280,173 @@ class FileDatabase {
   // EVENT METHODS
   private attachEventCapacityStats(event: CampusEvent): CampusEvent {
     const attendances = this.data?.attendances || [];
-    const timedIn = attendances.filter(a => a.eventId === event.id && !!a.timeIn).length;
+    const registrations = this.data?.registrations || [];
+    const timedInStudents = new Set(
+      attendances
+        .filter(a => a.eventId === event.id && !!a.timeIn)
+        .map(a => a.studentId.trim().toLowerCase())
+    );
+    const rsvpStudents = new Set(
+      registrations
+        .filter(r => r.eventId === event.id)
+        .map(r => r.studentId.trim().toLowerCase())
+    );
+    const occupiedStudents = new Set([...timedInStudents, ...rsvpStudents]);
     const totalCap = event.capacity ?? 200;
     return {
       ...event,
-      timedInCount: timedIn,
-      remainingCapacity: Math.max(0, totalCap - timedIn)
+      targetYearLevels: event.targetYearLevels || 'All Year Levels',
+      targetSections: event.targetSections || 'All Sections',
+      timedInCount: timedInStudents.size,
+      rsvpCount: rsvpStudents.size,
+      remainingCapacity: Math.max(0, totalCap - occupiedStudents.size)
     };
   }
 
-  public async getEvents(): Promise<CampusEvent[]> {
+  public async syncScheduledWindows(localDate?: string, localTime?: string): Promise<void> {
     this.ensureInitialized();
+    if (
+      !localDate ||
+      !localTime ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(localDate) ||
+      !/^\d{2}:\d{2}$/.test(localTime)
+    ) {
+      return;
+    }
+
+    let changed = false;
+    for (const ev of this.data!.events) {
+      if (!ev.date || !ev.startTime || !ev.endTime) continue;
+
+      const isWithinWindow =
+        localDate === ev.date && localTime >= ev.startTime && localTime < ev.endTime;
+
+      if (isWithinWindow) {
+        // Auto-open Time-In when scheduled laptop time has arrived, unless admin manually closed it
+        if (!ev.inWindowActive && !ev.inManualClosed) {
+          ev.inWindowActive = true;
+          changed = true;
+        }
+      } else {
+        // Outside scheduled window: keep closed unless admin manually opened it
+        if (ev.inWindowActive && !ev.inManualOpen) {
+          ev.inWindowActive = false;
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      await this.persist();
+    }
+  }
+
+  public async getEvents(localDate?: string, localTime?: string): Promise<CampusEvent[]> {
+    this.ensureInitialized();
+    await this.syncScheduledWindows(localDate, localTime);
     const events = this.data?.events || [];
     return events.map(e => this.attachEventCapacityStats(e));
   }
 
-  public async getEventById(id: string): Promise<CampusEvent | null> {
+  public async getEventById(id: string, localDate?: string, localTime?: string): Promise<CampusEvent | null> {
     this.ensureInitialized();
+    await this.syncScheduledWindows(localDate, localTime);
     const e = this.data?.events.find(ev => ev.id === id);
     if (!e) return null;
     return this.attachEventCapacityStats(e);
   }
 
-  public async getEventByJoinCode(code: string): Promise<CampusEvent | null> {
+  public async getEventByJoinCode(code: string, localDate?: string, localTime?: string): Promise<CampusEvent | null> {
     this.ensureInitialized();
+    await this.syncScheduledWindows(localDate, localTime);
     const cleanCode = code.trim().toUpperCase();
-    const e = this.data?.events.find(ev => ev.joinCode.toUpperCase() === cleanCode);
+    const e = this.data?.events.find(
+      ev => ev.joinCode.toUpperCase() === cleanCode || (ev.timeOutCode || '').toUpperCase() === cleanCode
+    );
     if (!e) return null;
     return this.attachEventCapacityStats(e);
   }
 
-  public async createEvent(eventData: Omit<CampusEvent, 'id' | 'createdAt'>): Promise<CampusEvent> {
+  public async createEvent(
+    eventData: Omit<CampusEvent, 'id' | 'createdAt'>,
+    localDate?: string,
+    localTime?: string
+  ): Promise<CampusEvent> {
     this.ensureInitialized();
+    const cleanInCode = sanitize6DigitCode(eventData.joinCode);
+    let cleanOutCode = eventData.timeOutCode
+      ? sanitize6DigitCode(eventData.timeOutCode)
+      : generateDistinct6DigitCode(cleanInCode);
+    if (cleanOutCode === cleanInCode) {
+      cleanOutCode = generateDistinct6DigitCode(cleanInCode);
+    }
     const newEvent: CampusEvent = {
       ...eventData,
+      inWindowActive: false,
+      outWindowActive: false,
+      inManualOpen: false,
+      inManualClosed: false,
       id: `ev-${crypto.randomUUID().slice(0, 8)}`,
-      joinCode: sanitize6DigitCode(eventData.joinCode),
+      joinCode: cleanInCode,
+      timeOutCode: cleanOutCode,
+      showJoinCodeToStudents: false,
       createdAt: new Date().toISOString()
     };
     this.data!.events.unshift(newEvent);
     await this.persist();
-    return newEvent;
+    await this.syncScheduledWindows(localDate, localTime);
+    return this.attachEventCapacityStats(newEvent);
   }
 
-  public async updateEvent(id: string, updates: Partial<CampusEvent>): Promise<CampusEvent | null> {
+  public async updateEvent(
+    id: string,
+    updates: Partial<CampusEvent>,
+    localDate?: string,
+    localTime?: string
+  ): Promise<CampusEvent | null> {
     this.ensureInitialized();
     const index = this.data!.events.findIndex(e => e.id === id);
     if (index === -1) return null;
 
     const current = this.data!.events[index];
+    const scheduleChanged =
+      (updates.date !== undefined && updates.date !== current.date) ||
+      (updates.startTime !== undefined && updates.startTime !== current.startTime) ||
+      (updates.endTime !== undefined && updates.endTime !== current.endTime);
+
+    let inManualOpen = current.inManualOpen;
+    let inManualClosed = current.inManualClosed;
+
+    if (updates.inWindowActive !== undefined && updates.inWindowActive !== current.inWindowActive) {
+      inManualOpen = Boolean(updates.inWindowActive);
+      inManualClosed = !Boolean(updates.inWindowActive);
+    } else if (scheduleChanged) {
+      inManualOpen = false;
+      inManualClosed = false;
+    }
+
+    const nextInCode = updates.joinCode ? sanitize6DigitCode(updates.joinCode) : current.joinCode;
+    let nextOutCode = updates.timeOutCode
+      ? sanitize6DigitCode(updates.timeOutCode)
+      : current.timeOutCode || generateDistinct6DigitCode(nextInCode);
+    if (nextOutCode === nextInCode) {
+      nextOutCode = generateDistinct6DigitCode(nextInCode);
+    }
+
     const updated: CampusEvent = {
       ...current,
       ...updates,
-      joinCode: updates.joinCode ? sanitize6DigitCode(updates.joinCode) : current.joinCode
+      inManualOpen,
+      inManualClosed,
+      joinCode: nextInCode,
+      timeOutCode: nextOutCode,
+      showJoinCodeToStudents: false
     };
 
     this.data!.events[index] = updated;
     await this.persist();
-    return updated;
+    await this.syncScheduledWindows(localDate, localTime);
+    return this.attachEventCapacityStats(this.data!.events[index]);
   }
 
   public async deleteEvent(id: string): Promise<boolean> {
@@ -579,6 +470,8 @@ class FileDatabase {
 
     if (phase === 'IN') {
       event.inWindowActive = active;
+      event.inManualOpen = active;
+      event.inManualClosed = !active;
     } else {
       event.outWindowActive = active;
     }
@@ -599,20 +492,68 @@ class FileDatabase {
     department?: string;
     email?: string;
     method?: 'qr' | 'code' | 'admin_manual';
+    localDate?: string;
+    localTime?: string;
   }): Promise<{ success: boolean; message: string; record?: AttendanceRecord; event?: CampusEvent }> {
     this.ensureInitialized();
+    await this.syncScheduledWindows(params.localDate, params.localTime);
 
-    // 1. Resolve Event
+    // 1. Resolve Event & validate phase-specific code (Time-In code vs Time-Out code)
     let event: CampusEvent | undefined;
     if (params.eventId) {
       event = this.data!.events.find(e => e.id === params.eventId);
+      if (event && params.joinCode && params.method !== 'admin_manual') {
+        const clean = params.joinCode.trim().toUpperCase();
+        const expectedCode =
+          params.phase === 'OUT'
+            ? (event.timeOutCode || event.joinCode).toUpperCase()
+            : event.joinCode.toUpperCase();
+        if (clean !== expectedCode) {
+          return {
+            success: false,
+            message:
+              params.phase === 'IN'
+                ? 'Invalid Time-In code. Please use the Time-In 6-digit code or QR.'
+                : 'Invalid Time-Out code. Please use the Time-Out 6-digit code or QR.'
+          };
+        }
+      }
     } else if (params.joinCode) {
       const clean = params.joinCode.trim().toUpperCase();
-      event = this.data!.events.find(e => e.joinCode.toUpperCase() === clean);
+      if (params.phase === 'IN') {
+        event = this.data!.events.find(e => e.joinCode.toUpperCase() === clean);
+        if (!event) {
+          const matchedOut = this.data!.events.find(
+            e => (e.timeOutCode || '').toUpperCase() === clean
+          );
+          if (matchedOut) {
+            return {
+              success: false,
+              message: `This code belongs to Time-Out for "${matchedOut.title}". Please enter the Time-In code instead.`
+            };
+          }
+        }
+      } else {
+        event = this.data!.events.find(
+          e => (e.timeOutCode || e.joinCode).toUpperCase() === clean
+        );
+        if (!event) {
+          const matchedIn = this.data!.events.find(e => e.joinCode.toUpperCase() === clean);
+          if (matchedIn) {
+            return {
+              success: false,
+              message: `This code belongs to Time-In for "${matchedIn.title}". Please enter the Time-Out code instead.`
+            };
+          }
+        }
+      }
     }
 
     if (!event) {
-      return { success: false, message: 'Event not found. Please verify the QR code or Join Code.' };
+      return {
+        success: false,
+        message: `Event not found. Please verify the ${params.phase === 'IN' ? 'Time-In' : 'Time-Out'} QR code or 6-digit code.`
+      };
     }
 
     const cleanStudentId = params.studentId.trim();
@@ -620,13 +561,25 @@ class FileDatabase {
       return { success: false, message: 'Student ID is required.' };
     }
 
-    // 2. Validate Window Active Status (unless admin manual bypass)
+    // 2. Validate Window Active Status & Student Eligibility (unless admin manual bypass)
+    const registeredAccount = (this.data!.students || []).find(
+      s => s.studentId.toLowerCase() === cleanStudentId.toLowerCase()
+    );
+    const effectiveSection = registeredAccount?.section || params.section.trim() || 'Unassigned';
+    const effectiveYear = registeredAccount?.yearLevel || params.yearLevel.trim() || '1st Year';
+
     const isManual = params.method === 'admin_manual';
     if (!isManual) {
+      if (!isEventEligibleForStudent(event, { yearLevel: effectiveYear, section: effectiveSection })) {
+        return {
+          success: false,
+          message: `Access denied: "${event.title}" is only for ${event.targetYearLevels || 'All Year Levels'} (${event.targetSections || 'All Sections'}). Your account is ${effectiveYear} (${effectiveSection}).`
+        };
+      }
       if (params.phase === 'IN' && !event.inWindowActive) {
         return {
           success: false,
-          message: `Time-In window for "${event.title}" is currently CLOSED by the organizer.`
+          message: `Time-In window for "${event.title}" is currently CLOSED. It opens on ${event.date} at ${event.startTime} or when opened by the organizer.`
         };
       }
       if (params.phase === 'OUT' && !event.outWindowActive) {
@@ -643,10 +596,10 @@ class FileDatabase {
     );
 
     const nowIso = new Date().toISOString();
-    const cleanName = params.name.trim() || 'Student';
-    const cleanSection = params.section.trim() || 'Unassigned';
-    const cleanYear = params.yearLevel.trim() || '1st Year';
-    const cleanDept = params.department?.trim() || event.department;
+    const cleanName = registeredAccount?.name || params.name.trim() || 'Student';
+    const cleanSection = effectiveSection;
+    const cleanYear = effectiveYear;
+    const cleanDept = registeredAccount?.department || params.department?.trim() || event.department;
 
     if (params.phase === 'IN') {
       // DUPLICATE ENFORCEMENT FOR IN PHASE
@@ -893,11 +846,39 @@ class FileDatabase {
   // REGISTRATIONS
   public async registerForEvent(params: EventRegistration): Promise<{ success: boolean; message: string }> {
     this.ensureInitialized();
+    const event = this.data!.events.find(e => e.id === params.eventId);
+    if (!event) {
+      return { success: false, message: 'Event not found.' };
+    }
+    const registeredAccount = (this.data!.students || []).find(
+      s => s.studentId.toLowerCase() === params.studentId.trim().toLowerCase()
+    );
+    const effectiveYear = registeredAccount?.yearLevel || params.yearLevel;
+    const effectiveSection = registeredAccount?.section || params.section;
+    if (!isEventEligibleForStudent(event, { yearLevel: effectiveYear, section: effectiveSection })) {
+      return {
+        success: false,
+        message: `RSVP denied: "${event.title}" is only for ${event.targetYearLevels || 'All Year Levels'} (${event.targetSections || 'All Sections'}).`
+      };
+    }
     const exists = this.data!.registrations.some(
       r => r.eventId === params.eventId && r.studentId.toLowerCase() === params.studentId.toLowerCase()
     );
     if (exists) {
       return { success: false, message: 'You are already registered for this event.' };
+    }
+    const alreadyTimedIn = this.data!.attendances.some(
+      a =>
+        a.eventId === params.eventId &&
+        a.studentId.toLowerCase() === params.studentId.trim().toLowerCase() &&
+        Boolean(a.timeIn)
+    );
+    if (alreadyTimedIn) {
+      return { success: false, message: 'You have already checked in for this event.' };
+    }
+    const stats = this.attachEventCapacityStats(event);
+    if ((stats.remainingCapacity ?? 0) <= 0) {
+      return { success: false, message: 'This event has reached full capacity. No seats left.' };
     }
     this.data!.registrations.push(params);
     await this.persist();
@@ -909,9 +890,16 @@ class FileDatabase {
     return this.data!.registrations.filter(r => r.eventId === eventId);
   }
 
-  // ANALYTICS CALCULATION
-  public async getAnalytics(): Promise<AnalyticsSummary> {
+  public async getStudentRegistrations(studentId: string): Promise<EventRegistration[]> {
     this.ensureInitialized();
+    const cleanId = studentId.trim().toLowerCase();
+    return this.data!.registrations.filter(r => r.studentId.trim().toLowerCase() === cleanId);
+  }
+
+  // ANALYTICS CALCULATION
+  public async getAnalytics(localDate?: string, localTime?: string): Promise<AnalyticsSummary> {
+    this.ensureInitialized();
+    await this.syncScheduledWindows(localDate, localTime);
     const events = this.data!.events;
     const attendances = this.data!.attendances;
 
@@ -1018,12 +1006,50 @@ class FileDatabase {
     const cleanId = params.studentId.trim();
     const cleanEmail = params.email.trim().toLowerCase();
     const cleanName = params.name.trim();
+    const cleanSection = params.section.trim();
+    const cleanYear = params.yearLevel.trim();
+    const cleanDept = params.department.trim();
 
-    if (!cleanId || !cleanName || !params.section.trim() || !params.yearLevel.trim() || !cleanEmail || !params.password) {
-      return { success: false, message: 'All student registration fields are required.' };
+    if (!cleanId || !cleanName || !cleanSection || !cleanYear || !cleanDept || !cleanEmail || !params.password) {
+      return { success: false, message: 'Please fill out all required student registration fields.' };
+    }
+    if (!/^\d{4}-\d{5}$/.test(cleanId)) {
+      return {
+        success: false,
+        message: 'Invalid Student ID format. Use numbers only in the format YYYY-NNNNN (e.g., 2026-00142).'
+      };
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      return {
+        success: false,
+        message: 'Invalid email format. Please enter a valid email address (e.g., name@student.univ.edu).'
+      };
     }
     if (params.password.length < 6) {
       return { success: false, message: 'Password must be at least 6 characters long.' };
+    }
+
+    const savedSections = this.getSections();
+    if (savedSections.length === 0) {
+      return {
+        success: false,
+        message: 'No sections have been created by the administrator yet. Please try again after sections are configured.'
+      };
+    }
+    const matchedSection = savedSections.find(s => s.toLowerCase() === cleanSection.toLowerCase());
+    if (!matchedSection) {
+      return {
+        success: false,
+        message: 'Please select a valid section created by the administrator.'
+      };
+    }
+
+    const expectedYearLevel = getYearLevelFromSection(matchedSection);
+    if (expectedYearLevel && cleanYear !== expectedYearLevel) {
+      return {
+        success: false,
+        message: `Year Level must match section ${matchedSection} (${expectedYearLevel}).`
+      };
     }
 
     const students = this.data!.students || [];
@@ -1033,7 +1059,7 @@ class FileDatabase {
     if (existing) {
       return {
         success: false,
-        message: 'A student account with that Student ID or Email already exists. Please sign in instead.'
+        message: 'A student account with this Student ID or email address already exists. Please sign in instead.'
       };
     }
 
@@ -1041,9 +1067,9 @@ class FileDatabase {
       id: `stu-${crypto.randomUUID().slice(0, 8)}`,
       studentId: cleanId,
       name: cleanName,
-      section: params.section.trim(),
-      yearLevel: params.yearLevel.trim(),
-      department: params.department.trim() || 'College of Computer Studies',
+      section: matchedSection,
+      yearLevel: expectedYearLevel || cleanYear,
+      department: cleanDept || 'College of Computer Studies',
       email: cleanEmail,
       passwordHash: hashSecret(params.password),
       createdAt: new Date().toISOString()
@@ -1056,7 +1082,7 @@ class FileDatabase {
     const { passwordHash: _ignored, id: _id, createdAt: _created, ...profile } = newStudent;
     return {
       success: true,
-      message: 'Student account registered successfully!',
+      message: 'Student account registered successfully.',
       student: profile
     };
   }
@@ -1069,7 +1095,7 @@ class FileDatabase {
     this.ensureInitialized();
     const cleanIdent = identifier.trim().toLowerCase();
     if (!cleanIdent || !password) {
-      return { success: false, message: 'Student ID / Email and password are required.' };
+      return { success: false, message: 'Please enter your Student ID or email address and password.' };
     }
 
     const students = this.data!.students || [];
@@ -1078,7 +1104,10 @@ class FileDatabase {
     );
 
     if (!account || !verifySecret(password, account.passwordHash)) {
-      return { success: false, message: 'Invalid Student ID / Email or password.' };
+      return {
+        success: false,
+        message: 'Incorrect Student ID, email address, or password. Please try again.'
+      };
     }
 
     const { passwordHash: _ignored, id: _id, createdAt: _created, ...profile } = account;
@@ -1112,11 +1141,34 @@ class FileDatabase {
     }
 
     const current = students[idx];
+
+    if (
+      (updates.section !== undefined &&
+        updates.section.trim().toLowerCase() !== current.section.trim().toLowerCase()) ||
+      (updates.yearLevel !== undefined &&
+        updates.yearLevel.trim().toLowerCase() !== current.yearLevel.trim().toLowerCase())
+    ) {
+      return {
+        success: false,
+        message: 'Section and Year Level are locked after registration and cannot be edited here.'
+      };
+    }
+
+    if (updates.email !== undefined) {
+      const nextEmail = updates.email.trim().toLowerCase();
+      if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(nextEmail)) {
+        return {
+          success: false,
+          message: 'Invalid email format. Please enter a valid email address.'
+        };
+      }
+    }
+
     const updated: StudentAccount = {
       ...current,
       name: updates.name !== undefined ? updates.name.trim() || current.name : current.name,
-      section: updates.section !== undefined ? updates.section.trim() || current.section : current.section,
-      yearLevel: updates.yearLevel !== undefined ? updates.yearLevel.trim() || current.yearLevel : current.yearLevel,
+      section: current.section,
+      yearLevel: current.yearLevel,
       department: updates.department !== undefined ? updates.department.trim() || current.department : current.department,
       email: updates.email !== undefined ? updates.email.trim().toLowerCase() || current.email : current.email
     };
@@ -1125,6 +1177,176 @@ class FileDatabase {
     await this.persist();
     const { passwordHash: _ignored, id: _id, createdAt: _created, ...profile } = updated;
     return { success: true, student: profile };
+  }
+
+  public getStudentUpdateStats(): { totalStudents: number; pendingCount: number } {
+    this.ensureInitialized();
+    const students = this.data!.students || [];
+    return {
+      totalStudents: students.length,
+      pendingCount: students.filter(s => Boolean(s.mustUpdateSectionYear)).length
+    };
+  }
+
+  public async requestStudentSectionYearUpdate(): Promise<{
+    success: boolean;
+    message: string;
+    totalStudents: number;
+    pendingCount: number;
+  }> {
+    this.ensureInitialized();
+    const students = this.data!.students || [];
+    if (students.length === 0) {
+      return {
+        success: false,
+        message: 'No student accounts are registered yet.',
+        totalStudents: 0,
+        pendingCount: 0
+      };
+    }
+    for (const stu of students) {
+      stu.mustUpdateSectionYear = true;
+    }
+    await this.persist();
+    return {
+      success: true,
+      message: `Section & Year Level update pop-up has been triggered for all ${students.length} registered student(s) upon login.`,
+      totalStudents: students.length,
+      pendingCount: students.length
+    };
+  }
+
+  public async selfUpdateStudentSectionYear(
+    studentId: string,
+    params: { section: string; yearLevel: string }
+  ): Promise<{
+    success: boolean;
+    message: string;
+    student?: StudentProfile;
+  }> {
+    this.ensureInitialized();
+    const students = this.data!.students || [];
+    const idx = students.findIndex(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
+    if (idx === -1) {
+      return { success: false, message: 'Student account not found.' };
+    }
+
+    const current = students[idx];
+    if (!current.mustUpdateSectionYear) {
+      return {
+        success: false,
+        message: 'Section and Year Level are currently locked. An administrator must trigger an update request first.'
+      };
+    }
+
+    const cleanSection = (params.section || '').trim();
+    const cleanYear = (params.yearLevel || '').trim();
+    const savedSections = this.getSections();
+    if (savedSections.length === 0) {
+      return {
+        success: false,
+        message: 'No sections have been created by the administrator yet.'
+      };
+    }
+
+    const matchedSection = savedSections.find(s => s.toLowerCase() === cleanSection.toLowerCase());
+    if (!matchedSection) {
+      return {
+        success: false,
+        message: 'Please select a valid section created by the administrator.'
+      };
+    }
+
+    const expectedYear = getYearLevelFromSection(matchedSection);
+    if (expectedYear && cleanYear !== expectedYear) {
+      return {
+        success: false,
+        message: `Year Level must match section ${matchedSection} (${expectedYear}).`
+      };
+    }
+
+    const updated: StudentAccount = {
+      ...current,
+      section: matchedSection,
+      yearLevel: expectedYear || cleanYear,
+      mustUpdateSectionYear: false
+    };
+
+    students[idx] = updated;
+    await this.persist();
+    const { passwordHash: _ignored, id: _id, createdAt: _created, ...profile } = updated;
+    return {
+      success: true,
+      message: `Your Section (${profile.section}) and Year Level (${profile.yearLevel}) have been updated.`,
+      student: profile
+    };
+  }
+
+  // ADMIN-MANAGED SECTIONS
+  public getSections(): string[] {
+    this.ensureInitialized();
+    return [...(this.data!.sections || [])];
+  }
+
+  public async addSection(rawSection: string): Promise<{
+    success: boolean;
+    message: string;
+    section?: string;
+    sections?: string[];
+  }> {
+    this.ensureInitialized();
+    const clean = (rawSection || '').trim().replace(/\s+/g, ' ');
+    if (!clean) {
+      return { success: false, message: 'Please enter a section name (e.g., BSCS 3-A).' };
+    }
+    if (/^[A-Za-z]{2,12}\s+\d+-[A-Za-z0-9]{1,4}$/.test(clean) && !SECTION_FORMAT_REGEX.test(clean)) {
+      return {
+        success: false,
+        message: 'Section year number must be 1 to 4 only (1 = 1st Year, 2 = 2nd Year, 3 = 3rd Year, 4 = 4th Year). Example: BSCS 3-A.'
+      };
+    }
+    if (!SECTION_FORMAT_REGEX.test(clean)) {
+      return {
+        success: false,
+        message: 'Invalid section format. Use PROGRAM YEAR-BLOCK with year 1 to 4 only (e.g., BSCS 1-A, BSIT 2-B, BSCS 3-A, BSCpE 4-A).'
+      };
+    }
+
+    const sections = this.data!.sections || [];
+    if (sections.some(s => s.toLowerCase() === clean.toLowerCase())) {
+      return { success: false, message: `Section "${clean}" already exists.` };
+    }
+
+    sections.push(clean);
+    this.data!.sections = sections;
+    await this.persist();
+    return {
+      success: true,
+      message: `Section "${clean}" added.`,
+      section: clean,
+      sections: [...sections]
+    };
+  }
+
+  public async removeSection(rawSection: string): Promise<{
+    success: boolean;
+    message: string;
+    sections: string[];
+  }> {
+    this.ensureInitialized();
+    const clean = (rawSection || '').trim().toLowerCase();
+    const sections = this.data!.sections || [];
+    const next = sections.filter(s => s.toLowerCase() !== clean);
+    if (next.length === sections.length) {
+      return { success: false, message: 'Section not found.', sections: [...sections] };
+    }
+    this.data!.sections = next;
+    await this.persist();
+    return {
+      success: true,
+      message: 'Section removed.',
+      sections: [...next]
+    };
   }
 
   // PRE-SAVED ORGANIZATIONS (LOGIN ONLY)
@@ -1157,6 +1379,21 @@ class FileDatabase {
     return Boolean(this.data!.adminPasscodeHash);
   }
 
+  public getUnifiedOrganization(): PublicOrganization {
+    this.ensureInitialized();
+    const envPasscodeSet = Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
+    const globalHashSet = Boolean(this.data!.adminPasscodeHash);
+    return {
+      id: 'org-campus-admin',
+      name: 'Campus Administration',
+      shortCode: 'ADMIN',
+      department: 'All Campus Departments',
+      email: 'admin@campus.univ.edu',
+      roleLabel: 'Unified Campus Organizer',
+      hasPasscode: envPasscodeSet || globalHashSet
+    };
+  }
+
   public async claimOrganizationPasscode(passcode: string, organizationId?: string): Promise<{
     success: boolean;
     message: string;
@@ -1176,8 +1413,8 @@ class FileDatabase {
 
     const orgs = this.getSavedOrganizations();
     const matched = organizationId
-      ? orgs.find(o => o.id === organizationId) || orgs[0]
-      : orgs[0];
+      ? orgs.find(o => o.id === organizationId) || this.getUnifiedOrganization()
+      : this.getUnifiedOrganization();
 
     return {
       success: true,
@@ -1222,13 +1459,16 @@ class FileDatabase {
     const orgs = this.getSavedOrganizations();
     const cleanIdent = (identifier || '').trim().toLowerCase();
 
-    const matchedOrg = orgs.find(
-      o =>
-        o.id.toLowerCase() === cleanIdent ||
-        o.email.toLowerCase() === cleanIdent ||
-        o.shortCode.toLowerCase() === cleanIdent ||
-        o.name.toLowerCase() === cleanIdent
-    );
+    // All-in-one organization login when no specific organization is selected
+    const matchedOrg = cleanIdent
+      ? orgs.find(
+          o =>
+            o.id.toLowerCase() === cleanIdent ||
+            o.email.toLowerCase() === cleanIdent ||
+            o.shortCode.toLowerCase() === cleanIdent ||
+            o.name.toLowerCase() === cleanIdent
+        )
+      : this.getUnifiedOrganization();
 
     if (!matchedOrg) {
       return {

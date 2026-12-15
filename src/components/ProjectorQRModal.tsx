@@ -172,9 +172,11 @@ export const ProjectorQRModal: React.FC<ProjectorQRModalProps> = ({
 
           {/* Join code display fallback */}
           <div className="space-y-1">
-            <div className="text-xs text-slate-400">Can't scan with camera? Enter Join Code:</div>
+            <div className="text-xs text-slate-400">
+              Can&apos;t scan with camera? Enter {phase === 'IN' ? 'Time-In' : 'Time-Out'} Code:
+            </div>
             <div className="font-mono text-3xl font-extrabold tracking-widest text-indigo-400 bg-slate-800/80 px-6 py-2 rounded-xl inline-block border border-slate-700">
-              {event.joinCode}
+              {phase === 'OUT' ? (event.timeOutCode || event.joinCode) : event.joinCode}
             </div>
           </div>
 

@@ -19,13 +19,23 @@ import {
   Edit3,
   AlertTriangle,
   X,
-  Eye,
   EyeOff,
-  Calendar
+  Calendar,
+  Layers,
+  Send
 } from 'lucide-react';
 import { CampusEvent, AttendanceRecord, AnalyticsSummary, EventPhase, PublicOrganization } from '../types.js';
 import { TimePicker } from './TimePicker.js';
 import { CalendarHistory } from './CalendarHistory.js';
+import { DepartmentSelector } from './DepartmentSelector.js';
+import {
+  YearLevelSelector,
+  SectionSelector,
+  SECTION_FORMAT_REGEX,
+  getYearLevelFromSection,
+  filterSectionsByYearLevels,
+  validateYearSectionMatch
+} from './AudienceSelectors.js';
 
 interface AdminDashboardProps {
   events: CampusEvent[];
@@ -37,6 +47,8 @@ interface AdminDashboardProps {
   onExitAdmin?: () => void;
   authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<globalThis.Response>;
   organization?: PublicOrganization | null;
+  sections: string[];
+  onRefreshSections: () => void;
 }
 
 const getLocalTodayDateString = () => {
@@ -49,6 +61,33 @@ const getLocalTodayDateString = () => {
 
 const generate6DigitCode = () => Math.floor(100000 + Math.random() * 900000).toString();
 
+const generateDistinct6DigitCode = (exclude?: string) => {
+  for (let i = 0; i < 20; i++) {
+    const candidate = generate6DigitCode();
+    if (candidate !== exclude) return candidate;
+  }
+  return String(((parseInt(exclude || '100000', 10) + 135791) % 900000) + 100000);
+};
+
+const createInitialEventState = () => {
+  const inCode = generate6DigitCode();
+  return {
+    title: '',
+    description: '',
+    department: 'College of Computer Studies',
+    targetYearLevels: '',
+    targetSections: '',
+    venue: '',
+    date: getLocalTodayDateString(),
+    startTime: '08:30',
+    endTime: '12:00',
+    joinCode: inCode,
+    timeOutCode: generateDistinct6DigitCode(inCode),
+    capacity: 200,
+    requireInBeforeOut: true
+  };
+};
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   events,
   onRefreshEvents,
@@ -58,7 +97,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onAdminLogin,
   onExitAdmin,
   authFetch,
-  organization
+  organization,
+  sections,
+  onRefreshSections
 }) => {
   // Login PIN state
   const [pinInput, setPinInput] = useState('');
@@ -71,34 +112,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Event creation form
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newEvent, setNewEvent] = useState({
-    title: '',
-    description: '',
-    department: 'College of Computer Studies',
-    venue: '',
-    date: getLocalTodayDateString(),
-    startTime: '08:30',
-    endTime: '12:00',
-    joinCode: generate6DigitCode(),
-    capacity: 200,
-    requireInBeforeOut: true,
-    showJoinCodeToStudents: true
-  });
+  const [createDeptError, setCreateDeptError] = useState(false);
+  const [createYearError, setCreateYearError] = useState(false);
+  const [createSectionError, setCreateSectionError] = useState(false);
+  const [createFormError, setCreateFormError] = useState<string | null>(null);
+  const [newEvent, setNewEvent] = useState(createInitialEventState);
 
   const openCreateModal = () => {
-    setNewEvent({
-      title: '',
-      description: '',
-      department: 'College of Computer Studies',
-      venue: '',
-      date: getLocalTodayDateString(),
-      startTime: '08:30',
-      endTime: '12:00',
-      joinCode: generate6DigitCode(),
-      capacity: 200,
-      requireInBeforeOut: true,
-      showJoinCodeToStudents: true
-    });
+    setCreateDeptError(false);
+    setCreateYearError(false);
+    setCreateSectionError(false);
+    setCreateFormError(null);
+    setNewEvent(createInitialEventState());
     setShowCreateModal(true);
   };
 
@@ -109,13 +134,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [attendees, setAttendees] = useState<AttendanceRecord[]>([]);
   const [loadingAttendees, setLoadingAttendees] = useState(false);
 
+  // Campus Sections Manager state
+  const [newSectionInput, setNewSectionInput] = useState('');
+  const [sectionAdminError, setSectionAdminError] = useState<string | null>(null);
+  const [sectionAdminSuccess, setSectionAdminSuccess] = useState<string | null>(null);
+  const [savingSection, setSavingSection] = useState(false);
+  const [deletingSectionName, setDeletingSectionName] = useState<string | null>(null);
+  const [studentUpdateStats, setStudentUpdateStats] = useState<{ totalStudents: number; pendingCount: number } | null>(null);
+  const [showRequestUpdateConfirm, setShowRequestUpdateConfirm] = useState(false);
+  const [requestingStudentUpdate, setRequestingStudentUpdate] = useState(false);
+
   // Walk-in modal
   const [showWalkInModal, setShowWalkInModal] = useState(false);
   const [walkInStudent, setWalkInStudent] = useState({
     eventId: '',
     studentId: '',
     name: '',
-    section: 'BSCS 3-A',
+    section: '',
     yearLevel: '3rd Year',
     department: 'College of Computer Studies',
     action: 'mark_both' as 'mark_in' | 'mark_out' | 'mark_both'
@@ -123,6 +158,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Edit & Delete event modal states
   const [editingEvent, setEditingEvent] = useState<CampusEvent | null>(null);
+  const [editDeptError, setEditDeptError] = useState(false);
+  const [editYearError, setEditYearError] = useState(false);
+  const [editSectionError, setEditSectionError] = useState(false);
+  const [editFormError, setEditFormError] = useState<string | null>(null);
   const [deletingEvent, setDeletingEvent] = useState<CampusEvent | null>(null);
   const [submittingEdit, setSubmittingEdit] = useState(false);
   const [submittingDelete, setSubmittingDelete] = useState(false);
@@ -161,11 +200,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const attJson = await attRes.json();
         if (attJson.success) setAttendees(attJson.attendees);
       }
+
+      try {
+        const updRes = await authFetch('/api/admin/section-update-status');
+        const updJson = await updRes.json();
+        if (updRes.ok && updJson.success) {
+          setStudentUpdateStats({
+            totalStudents: updJson.totalStudents ?? 0,
+            pendingCount: updJson.pendingCount ?? 0
+          });
+        }
+      } catch (e) {
+        console.error('Error fetching student update stats:', e);
+      }
     } catch (err) {
       console.error('Error fetching admin data:', err);
     } finally {
       setLoadingAnalytics(false);
       setLoadingAttendees(false);
+    }
+  };
+
+  const handleConfirmRequestStudentUpdate = async () => {
+    setRequestingStudentUpdate(true);
+    setSectionAdminError(null);
+    setSectionAdminSuccess(null);
+    try {
+      const res = await authFetch('/api/admin/request-section-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setStudentUpdateStats({
+          totalStudents: data.totalStudents ?? 0,
+          pendingCount: data.pendingCount ?? 0
+        });
+        setSectionAdminSuccess(
+          data.message || 'Section & Year Level update pop-up has been triggered for students upon login.'
+        );
+        setShowRequestUpdateConfirm(false);
+      } else {
+        setSectionAdminError(data.message || 'Unable to trigger student Section & Year Level update.');
+        setShowRequestUpdateConfirm(false);
+      }
+    } catch (err) {
+      console.error('Failed to trigger student section/year update:', err);
+      setSectionAdminError('Network error while triggering student update prompt.');
+      setShowRequestUpdateConfirm(false);
+    } finally {
+      setRequestingStudentUpdate(false);
     }
   };
 
@@ -190,32 +274,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Create event submission
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCreateFormError(null);
+    const missingDept = !newEvent.department.trim();
+    const missingYear = !newEvent.targetYearLevels.trim();
+    const missingSection = !newEvent.targetSections.trim();
+    const matchError = validateYearSectionMatch(
+      newEvent.targetYearLevels,
+      newEvent.targetSections
+    );
+    setCreateDeptError(missingDept);
+    setCreateYearError(missingYear);
+    setCreateSectionError(missingSection || Boolean(matchError));
+    if (missingDept || missingYear || missingSection || matchError) {
+      if (matchError) setCreateFormError(matchError);
+      return;
+    }
+
+    if (!/^\d{6}$/.test(newEvent.joinCode)) {
+      setCreateFormError('Time-In Code must be a 6-digit number.');
+      return;
+    }
+    if (!/^\d{6}$/.test(newEvent.timeOutCode)) {
+      setCreateFormError('Time-Out Code must be a 6-digit number.');
+      return;
+    }
+    if (newEvent.joinCode === newEvent.timeOutCode) {
+      setCreateFormError('Time-In Code and Time-Out Code must be different.');
+      return;
+    }
+
     try {
       const res = await authFetch('/api/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newEvent)
       });
-      if (res.ok) {
+      const data = await res.json();
+      if (res.ok && data.success) {
         setShowCreateModal(false);
-        setNewEvent({
-          title: '',
-          description: '',
-          department: 'College of Computer Studies',
-          venue: '',
-          date: getLocalTodayDateString(),
-          startTime: '08:30',
-          endTime: '12:00',
-          joinCode: generate6DigitCode(),
-          capacity: 200,
-          requireInBeforeOut: true,
-          showJoinCodeToStudents: true
-        });
+        setNewEvent(createInitialEventState());
         onRefreshEvents();
         loadData();
+      } else {
+        setCreateFormError(data.message || 'Unable to create event.');
       }
     } catch (err) {
       console.error('Create event failed:', err);
+      setCreateFormError('Network error creating event.');
     }
   };
 
@@ -241,6 +346,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleUpdateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingEvent) return;
+    setEditFormError(null);
+    const missingDept = !(editingEvent.department || '').trim();
+    const missingYear = !(editingEvent.targetYearLevels || '').trim();
+    const missingSection = !(editingEvent.targetSections || '').trim();
+    const matchError = validateYearSectionMatch(
+      editingEvent.targetYearLevels || '',
+      editingEvent.targetSections || ''
+    );
+    setEditDeptError(missingDept);
+    setEditYearError(missingYear);
+    setEditSectionError(missingSection || Boolean(matchError));
+    if (missingDept || missingYear || missingSection || matchError) {
+      if (matchError) setEditFormError(matchError);
+      return;
+    }
+
+    const editInCode = (editingEvent.joinCode || '').trim();
+    const editOutCode = (editingEvent.timeOutCode || '').trim();
+    if (!/^\d{6}$/.test(editInCode)) {
+      setEditFormError('Time-In Code must be a 6-digit number.');
+      return;
+    }
+    if (!/^\d{6}$/.test(editOutCode)) {
+      setEditFormError('Time-Out Code must be a 6-digit number.');
+      return;
+    }
+    if (editInCode === editOutCode) {
+      setEditFormError('Time-In Code and Time-Out Code must be different.');
+      return;
+    }
+
     setSubmittingEdit(true);
     try {
       const res = await authFetch(`/api/events/${editingEvent.id}`, {
@@ -248,13 +384,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(editingEvent)
       });
-      if (res.ok) {
+      const data = await res.json();
+      if (res.ok && data.success) {
         setEditingEvent(null);
         onRefreshEvents();
         loadData();
+      } else {
+        setEditFormError(data.message || 'Unable to update event.');
       }
     } catch (err) {
       console.error('Update event failed:', err);
+      setEditFormError('Network error updating event.');
     } finally {
       setSubmittingEdit(false);
     }
@@ -276,6 +416,74 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  // Admin Section Manager handlers
+  const handleAddSection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSectionAdminError(null);
+    setSectionAdminSuccess(null);
+
+    const clean = newSectionInput.trim().replace(/\s+/g, ' ');
+    if (!clean) {
+      setSectionAdminError('Please enter a section name (e.g., BSCS 3-A).');
+      return;
+    }
+    if (/^[A-Za-z]{2,12}\s+\d+-[A-Za-z0-9]{1,4}$/.test(clean) && !SECTION_FORMAT_REGEX.test(clean)) {
+      setSectionAdminError(
+        'Section year number must be 1 to 4 only (1 = 1st Year, 2 = 2nd Year, 3 = 3rd Year, 4 = 4th Year). Example: BSCS 3-A.'
+      );
+      return;
+    }
+    if (!SECTION_FORMAT_REGEX.test(clean)) {
+      setSectionAdminError(
+        'Invalid section format. Use PROGRAM YEAR-BLOCK with year 1 to 4 only (e.g., BSCS 1-A, BSIT 2-B, BSCS 3-A, BSCpE 4-A).'
+      );
+      return;
+    }
+
+    setSavingSection(true);
+    try {
+      const res = await authFetch('/api/sections', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ section: clean })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setSectionAdminError(data.message || 'Unable to add section.');
+        return;
+      }
+      setNewSectionInput('');
+      setSectionAdminSuccess(data.message || `Section "${clean}" added.`);
+      onRefreshSections();
+    } catch {
+      setSectionAdminError('Unable to connect to the server while adding the section.');
+    } finally {
+      setSavingSection(false);
+    }
+  };
+
+  const handleRemoveSection = async (sec: string) => {
+    setSectionAdminError(null);
+    setSectionAdminSuccess(null);
+    setDeletingSectionName(sec);
+    try {
+      const res = await authFetch(`/api/sections/${encodeURIComponent(sec)}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setSectionAdminError(data.message || 'Unable to remove section.');
+        return;
+      }
+      setSectionAdminSuccess(`Section "${sec}" removed.`);
+      onRefreshSections();
+    } catch {
+      setSectionAdminError('Unable to connect to the server while removing the section.');
+    } finally {
+      setDeletingSectionName(null);
+    }
+  };
+
   // Walk-in participant submit
   const handleWalkInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -291,7 +499,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         eventId: '',
         studentId: '',
         name: '',
-        section: 'BSCS 3-A',
+        section: '',
         yearLevel: '3rd Year',
         department: 'College of Computer Studies',
         action: 'mark_both'
@@ -543,30 +751,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div className="mt-3 space-y-2.5 max-h-56 overflow-y-auto pr-1">
-                {analytics.sectionBreakdown.map((sec, idx) => {
-                  const maxCount = analytics.sectionBreakdown[0]?.count || 1;
-                  const pct = Math.round((sec.count / maxCount) * 100);
-                  const completionPct = sec.count > 0 ? Math.round((sec.completedCount / sec.count) * 100) : 0;
+                {analytics.sectionBreakdown.length === 0 ? (
+                  <p className="text-xs text-slate-400 dark:text-slate-500 py-4 text-center">
+                    No section attendance recorded yet.
+                  </p>
+                ) : (
+                  analytics.sectionBreakdown.map((sec, idx) => {
+                    const maxCount = analytics.sectionBreakdown[0]?.count || 1;
+                    const pct = Math.round((sec.count / maxCount) * 100);
+                    const completionPct = sec.count > 0 ? Math.round((sec.completedCount / sec.count) * 100) : 0;
 
-                  return (
-                    <div key={sec.section} className="space-y-1 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
-                          {idx + 1}. {sec.section}
-                        </span>
-                        <div className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                          <strong className="text-slate-900 dark:text-slate-200">{sec.count}</strong> attendees ({completionPct}% completed)
+                    return (
+                      <div key={sec.section} className="space-y-1 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            {idx + 1}. {sec.section}
+                          </span>
+                          <div className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            <strong className="text-slate-900 dark:text-slate-200">{sec.count}</strong> attendees ({completionPct}% completed)
+                          </div>
+                        </div>
+                        <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden flex">
+                          <div
+                            className="bg-indigo-600 dark:bg-indigo-500 h-2 rounded-full transition-all duration-500"
+                            style={{ width: `${pct}%` }}
+                          />
                         </div>
                       </div>
-                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden flex">
-                        <div
-                          className="bg-indigo-600 dark:bg-indigo-500 h-2 rounded-full transition-all duration-500"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </div>
 
@@ -580,33 +794,155 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div className="mt-3 space-y-2.5 max-h-56 overflow-y-auto pr-1">
-                {analytics.yearLevelBreakdown.map((yr) => {
-                  const total = analytics.totalAttendances || 1;
-                  const sharePct = Math.round((yr.count / total) * 100);
+                {analytics.yearLevelBreakdown.length === 0 ? (
+                  <p className="text-xs text-slate-400 dark:text-slate-500 py-4 text-center">
+                    No year level attendance recorded yet.
+                  </p>
+                ) : (
+                  analytics.yearLevelBreakdown.map((yr) => {
+                    const total = analytics.totalAttendances || 1;
+                    const sharePct = Math.round((yr.count / total) * 100);
 
-                  return (
-                    <div key={yr.year} className="space-y-1 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">{yr.year}</span>
-                        <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                          {yr.count} ({sharePct}%)
-                        </span>
+                    return (
+                      <div key={yr.year} className="space-y-1 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">{yr.year}</span>
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            {yr.count} ({sharePct}%)
+                          </span>
+                        </div>
+                        <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                          <div
+                            className="bg-emerald-600 dark:bg-emerald-500 h-2 rounded-full transition-all duration-500"
+                            style={{ width: `${sharePct}%` }}
+                          />
+                        </div>
                       </div>
-                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
-                        <div
-                          className="bg-emerald-600 dark:bg-emerald-500 h-2 rounded-full transition-all duration-500"
-                          style={{ width: `${sharePct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </div>
 
           </div>
         </div>
       )}
+
+      {/* Campus Sections Manager (Connected to Student Registration, Profile & Events) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              Campus Sections Manager
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Sections created here appear in Student Registration, Student Profile, and Event audience targeting.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {studentUpdateStats && studentUpdateStats.pendingCount > 0 && (
+              <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 px-2.5 py-1 rounded-md">
+                {studentUpdateStats.pendingCount} / {studentUpdateStats.totalStudents} student(s) pending update
+              </span>
+            )}
+            <span className="text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-md">
+              {sections.length} {sections.length === 1 ? 'section' : 'sections'} active
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSectionAdminError(null);
+                setSectionAdminSuccess(null);
+                setShowRequestUpdateConfirm(true);
+              }}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 dark:hover:bg-indigo-500 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Prompt Student Section &amp; Year Update</span>
+            </button>
+          </div>
+        </div>
+
+        <form onSubmit={handleAddSection} noValidate className="flex flex-col sm:flex-row gap-2.5">
+          <div className="flex-1">
+            <input
+              id="admin-new-section-input"
+              type="text"
+              value={newSectionInput}
+              onChange={e => {
+                setNewSectionInput(e.target.value);
+                if (sectionAdminError) setSectionAdminError(null);
+                if (sectionAdminSuccess) setSectionAdminSuccess(null);
+              }}
+              placeholder="Enter section in format PROGRAM YEAR-BLOCK (e.g., BSCS 3-A)"
+              className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={savingSection}
+            className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{savingSection ? 'Adding...' : 'Add Section'}</span>
+          </button>
+        </form>
+
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Required format: <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">PROGRAM YEAR-BLOCK</span>{' '}
+          with Year <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">1–4</span> only (1 = 1st Year, 2 = 2nd Year, 3 = 3rd Year, 4 = 4th Year · e.g.,{' '}
+          <span className="font-mono">BSCS 1-A</span>, <span className="font-mono">BSIT 2-B</span>,{' '}
+          <span className="font-mono">BSCS 3-A</span>, <span className="font-mono">BSCpE 4-A</span>)
+        </p>
+
+        {sectionAdminError && (
+          <div
+            role="alert"
+            className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{sectionAdminError}</span>
+          </div>
+        )}
+
+        {sectionAdminSuccess && (
+          <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/70 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{sectionAdminSuccess}</span>
+          </div>
+        )}
+
+        {sections.length > 0 ? (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {sections.map(sec => (
+              <div
+                key={sec}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono font-semibold text-slate-800 dark:text-slate-200"
+              >
+                <span>{sec}</span>
+                <button
+                  type="button"
+                  disabled={deletingSectionName === sec}
+                  onClick={() => handleRemoveSection(sec)}
+                  aria-label={`Remove section ${sec}`}
+                  title={`Remove ${sec}`}
+                  className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              No sections created yet. Student Registration, Student Profile, and Event section lists will stay empty until you add at least one section above.
+            </span>
+          </div>
+        )}
+      </div>
 
       {/* Admin Event Management & Instant Phase Window Toggles */}
       <div className="space-y-4">
@@ -620,6 +956,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </span>
         </div>
 
+        {events.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-2.5">
+            <Calendar className="w-7 h-7 text-slate-400 dark:text-slate-500 mx-auto" />
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              No events created yet
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              Start fresh by clicking New Event to publish your first campus event.
+            </p>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="mt-1 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 rounded-lg transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Create First Event</span>
+            </button>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {events.map((ev) => (
             <div
@@ -633,7 +988,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </h3>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
-                      onClick={() => setEditingEvent({ ...ev })}
+                      onClick={() => {
+                        setEditDeptError(false);
+                        setEditYearError(false);
+                        setEditSectionError(false);
+                        setEditFormError(null);
+                        setEditingEvent({
+                          ...ev,
+                          timeOutCode: ev.timeOutCode || generateDistinct6DigitCode(ev.joinCode),
+                          targetYearLevels: ev.targetYearLevels || 'All Year Levels',
+                          targetSections: ev.targetSections || 'All Sections'
+                        });
+                      }}
                       className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 rounded-md transition-colors cursor-pointer"
                       title="Edit Event Details"
                     >
@@ -651,43 +1017,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-1">
                   <div>{ev.department} · {ev.venue}</div>
+                  <div>
+                    Year / Section:{' '}
+                    <strong className="font-semibold text-slate-700 dark:text-slate-200">
+                      {ev.targetYearLevels || 'All Year Levels'}
+                    </strong>{' '}
+                    ·{' '}
+                    <span className="font-mono text-slate-700 dark:text-slate-300">
+                      {ev.targetSections || 'All Sections'}
+                    </span>
+                  </div>
                   <div>Date: <strong className="font-mono tabular-nums text-slate-700 dark:text-slate-200">{ev.date}</strong> <span className="tabular-nums">({ev.startTime} - {ev.endTime})</span></div>
-                  <div className="flex items-center justify-between pt-0.5">
-                    <span>Join Code: <strong className="font-mono tabular-nums text-indigo-600 dark:text-indigo-400 font-bold">{ev.joinCode}</strong></span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const nextVal = ev.showJoinCodeToStudents === false ? true : false;
-                        await authFetch(`/api/events/${ev.id}`, {
-                          method: 'PUT',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ showJoinCodeToStudents: nextVal })
-                        });
-                        onRefreshEvents();
-                        loadData();
-                      }}
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
-                        ev.showJoinCodeToStudents !== false
-                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800/60'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700'
-                      }`}
-                      title={ev.showJoinCodeToStudents !== false ? 'Join Code is visible to students. Click to hide.' : 'Join Code is hidden from students. Click to make visible.'}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <div className="flex items-center gap-2.5">
+                      <span>
+                        In Code:{' '}
+                        <strong className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400 font-bold">
+                          {ev.joinCode}
+                        </strong>
+                      </span>
+                      <span>
+                        Out Code:{' '}
+                        <strong className="font-mono tabular-nums text-indigo-600 dark:text-indigo-400 font-bold">
+                          {ev.timeOutCode || '—'}
+                        </strong>
+                      </span>
+                    </div>
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                      title="Codes are hidden from students and only shown on the Admin console & Projector QR."
                     >
-                      {ev.showJoinCodeToStudents !== false ? (
-                        <>
-                          <Eye className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                          <span>Visible to Students</span>
-                        </>
-                      ) : (
-                        <>
-                          <EyeOff className="w-3 h-3 text-slate-500 dark:text-slate-400" />
-                          <span>Hidden from Students</span>
-                        </>
-                      )}
-                    </button>
+                      <EyeOff className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+                      <span>Hidden from Students</span>
+                    </span>
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-0.5 tabular-nums">
-                    Capacity: <strong className="font-mono text-slate-700 dark:text-slate-200 font-semibold">{ev.remainingCapacity ?? Math.max(0, (ev.capacity || 200) - (ev.timedInCount || 0))}</strong> seats left of {ev.capacity || 200} <span className="text-slate-400 dark:text-slate-500">({ev.timedInCount || 0} timed in)</span>
+                    Capacity: <strong className="font-mono text-slate-700 dark:text-slate-200 font-semibold">{ev.remainingCapacity ?? Math.max(0, (ev.capacity || 200) - (ev.timedInCount || 0))}</strong> seats left of {ev.capacity || 200} <span className="text-slate-400 dark:text-slate-500">({ev.rsvpCount || 0} RSVP · {ev.timedInCount || 0} timed in)</span>
                   </div>
                 </div>
               </div>
@@ -695,8 +1060,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {/* Instant Phase Toggles */}
               <div className="p-2.5 bg-slate-50 dark:bg-slate-950/60 rounded-lg border border-slate-100 dark:border-slate-800 space-y-2 text-xs">
                 {/* Time-In Toggle */}
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-700 dark:text-slate-300">Time-In Window</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="font-semibold text-slate-700 dark:text-slate-300 block">Time-In Window</span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {ev.inWindowActive
+                        ? ev.inManualOpen
+                          ? 'Opened manually'
+                          : `Auto-opened (${ev.startTime}–${ev.endTime})`
+                        : `Auto-opens ${ev.date} at ${ev.startTime}`}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => onTogglePhase(ev.id, 'IN', !ev.inWindowActive)}
@@ -740,7 +1114,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setEditingEvent({ ...ev })}
+                  onClick={() => {
+                    setEditDeptError(false);
+                    setEditYearError(false);
+                    setEditSectionError(false);
+                    setEditFormError(null);
+                    setEditingEvent({
+                      ...ev,
+                      targetYearLevels: ev.targetYearLevels || 'All Year Levels',
+                      targetSections: ev.targetSections || 'All Sections'
+                    });
+                  }}
                   className="py-1.5 px-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
                   title="Edit Event Details"
                 >
@@ -761,6 +1145,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           ))}
         </div>
+        )}
       </div>
 
       {/* Searchable Admin Check-in List & Live Logs */}
@@ -948,7 +1333,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* CREATE EVENT MODAL */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl max-w-lg w-full border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
+          <div className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl max-w-xl w-full border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">Create New Campus Event</h3>
               <button
@@ -984,27 +1369,67 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Department / Club</label>
-                  <input
-                    type="text"
-                    value={newEvent.department}
-                    onChange={e => setNewEvent({ ...newEvent, department: e.target.value })}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Venue *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newEvent.venue}
-                    onChange={e => setNewEvent({ ...newEvent, venue: e.target.value })}
-                    placeholder="Auditorium Hall"
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Department *</label>
+                <DepartmentSelector
+                  idPrefix="create-event"
+                  value={newEvent.department}
+                  hasError={createDeptError}
+                  onChange={val => {
+                    setNewEvent({ ...newEvent, department: val });
+                    if (val.trim()) setCreateDeptError(false);
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Target Year Level * <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(Step 1: Pick year level first)</span>
+                </label>
+                <YearLevelSelector
+                  idPrefix="create-event"
+                  value={newEvent.targetYearLevels}
+                  hasError={createYearError}
+                  onChange={val => {
+                    setNewEvent(prev => ({
+                      ...prev,
+                      targetYearLevels: val,
+                      targetSections: filterSectionsByYearLevels(prev.targetSections, val)
+                    }));
+                    if (val.trim()) setCreateYearError(false);
+                    setCreateFormError(null);
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Specific Section * <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(Step 2: Matched to selected year level)</span>
+                </label>
+                <SectionSelector
+                  idPrefix="create-event"
+                  value={newEvent.targetSections}
+                  hasError={createSectionError}
+                  sections={sections}
+                  selectedYearLevels={newEvent.targetYearLevels}
+                  onChange={val => {
+                    setNewEvent(prev => ({ ...prev, targetSections: val }));
+                    if (val.trim()) setCreateSectionError(false);
+                    setCreateFormError(null);
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Venue *</label>
+                <input
+                  type="text"
+                  required
+                  value={newEvent.venue}
+                  onChange={e => setNewEvent({ ...newEvent, venue: e.target.value })}
+                  placeholder="Auditorium Hall"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
               </div>
 
               {/* Date & Times: Spacious 2-row layout */}
@@ -1046,13 +1471,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">6-Digit Code *</label>
+                    <label className="block text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                      Time-In Code (6-Digit) *
+                    </label>
                     <button
                       type="button"
-                      onClick={() => setNewEvent({ ...newEvent, joinCode: generate6DigitCode() })}
+                      onClick={() =>
+                        setNewEvent(prev => ({
+                          ...prev,
+                          joinCode: generateDistinct6DigitCode(prev.timeOutCode)
+                        }))
+                      }
                       className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-semibold underline cursor-pointer"
                     >
                       Randomize
@@ -1067,33 +1499,73 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={newEvent.joinCode}
                     onChange={e => {
                       const numeric = e.target.value.replace(/\D/g, '').slice(0, 6);
-                      setNewEvent({ ...newEvent, joinCode: numeric });
+                      setNewEvent(prev => ({ ...prev, joinCode: numeric }));
+                      setCreateFormError(null);
                     }}
                     placeholder="e.g. 849201"
-                    className="w-full px-3 py-2 text-xs font-mono tracking-widest font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    className="w-full px-3 py-2 text-xs font-mono tracking-widest font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                   />
-                  <label className="flex items-center gap-1.5 mt-1.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={newEvent.showJoinCodeToStudents !== false}
-                      onChange={e => setNewEvent({ ...newEvent, showJoinCodeToStudents: e.target.checked })}
-                      className="rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500 h-3.5 w-3.5"
-                    />
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                      {newEvent.showJoinCodeToStudents !== false ? 'Show code to students' : 'Hide code (venue scan only)'}
-                    </span>
-                  </label>
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Capacity</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-indigo-700 dark:text-indigo-400">
+                      Time-Out Code (6-Digit) *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setNewEvent(prev => ({
+                          ...prev,
+                          timeOutCode: generateDistinct6DigitCode(prev.joinCode)
+                        }))
+                      }
+                      className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-semibold underline cursor-pointer"
+                    >
+                      Randomize
+                    </button>
+                  </div>
                   <input
-                    type="number"
-                    value={newEvent.capacity}
-                    onChange={e => setNewEvent({ ...newEvent, capacity: parseInt(e.target.value, 10) || 100 })}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    required
+                    value={newEvent.timeOutCode}
+                    onChange={e => {
+                      const numeric = e.target.value.replace(/\D/g, '').slice(0, 6);
+                      setNewEvent(prev => ({ ...prev, timeOutCode: numeric }));
+                      setCreateFormError(null);
+                    }}
+                    placeholder="e.g. 512904"
+                    className="w-full px-3 py-2 text-xs font-mono tracking-widest font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                   />
                 </div>
               </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Capacity</label>
+                <input
+                  type="number"
+                  value={newEvent.capacity}
+                  onChange={e => setNewEvent({ ...newEvent, capacity: parseInt(e.target.value, 10) || 100 })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400">
+                Time-In and Time-Out codes stay hidden from students and are only shown in the Admin console and Projector QR. Time-In stays <strong className="text-slate-800 dark:text-slate-200">CLOSED</strong> when created unless the scheduled start time has arrived on your device clock, or you open it manually.
+              </div>
+
+              {createFormError && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{createFormError}</span>
+                </div>
+              )}
 
               <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
                 <button
@@ -1174,13 +1646,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Section</label>
-                  <input
-                    type="text"
+                  <select
                     value={walkInStudent.section}
-                    onChange={e => setWalkInStudent({ ...walkInStudent, section: e.target.value })}
-                    placeholder="BSCS 3-A"
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  />
+                    disabled={sections.length === 0}
+                    onChange={e => {
+                      const nextSec = e.target.value;
+                      const linkedYear = getYearLevelFromSection(nextSec);
+                      setWalkInStudent({
+                        ...walkInStudent,
+                        section: nextSec,
+                        yearLevel: linkedYear || walkInStudent.yearLevel
+                      });
+                    }}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {sections.length === 0 ? (
+                      <option value="">No sections available yet</option>
+                    ) : (
+                      <>
+                        <option value="">-- Select Section --</option>
+                        {sections.map(sec => (
+                          <option key={sec} value={sec}>{sec}</option>
+                        ))}
+                      </>
+                    )}
+                  </select>
+                  {walkInStudent.section && (
+                    <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                      Year Level: <span className="font-semibold text-slate-700 dark:text-slate-300">{walkInStudent.yearLevel}</span>
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Action</label>
@@ -1219,7 +1714,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* EDIT EVENT MODAL */}
       {editingEvent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl max-w-lg w-full border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
+          <div className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl max-w-xl w-full border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60">
               <div className="flex items-center gap-2">
                 <Edit3 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
@@ -1255,26 +1750,73 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Department / Club</label>
-                  <input
-                    type="text"
-                    value={editingEvent.department}
-                    onChange={e => setEditingEvent({ ...editingEvent, department: e.target.value })}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Venue *</label>
-                  <input
-                    type="text"
-                    required
-                    value={editingEvent.venue}
-                    onChange={e => setEditingEvent({ ...editingEvent, venue: e.target.value })}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Department *</label>
+                <DepartmentSelector
+                  idPrefix="edit-event"
+                  value={editingEvent.department}
+                  hasError={editDeptError}
+                  onChange={val => {
+                    setEditingEvent({ ...editingEvent, department: val });
+                    if (val.trim()) setEditDeptError(false);
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Target Year Level * <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(Step 1: Pick year level first)</span>
+                </label>
+                <YearLevelSelector
+                  idPrefix="edit-event"
+                  value={editingEvent.targetYearLevels || 'All Year Levels'}
+                  hasError={editYearError}
+                  onChange={val => {
+                    setEditingEvent(prev =>
+                      prev
+                        ? {
+                            ...prev,
+                            targetYearLevels: val,
+                            targetSections: filterSectionsByYearLevels(
+                              prev.targetSections || '',
+                              val
+                            )
+                          }
+                        : prev
+                    );
+                    if (val.trim()) setEditYearError(false);
+                    setEditFormError(null);
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Specific Section * <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(Step 2: Matched to selected year level)</span>
+                </label>
+                <SectionSelector
+                  idPrefix="edit-event"
+                  value={editingEvent.targetSections || 'All Sections'}
+                  hasError={editSectionError}
+                  sections={sections}
+                  selectedYearLevels={editingEvent.targetYearLevels || 'All Year Levels'}
+                  onChange={val => {
+                    setEditingEvent(prev => (prev ? { ...prev, targetSections: val } : prev));
+                    if (val.trim()) setEditSectionError(false);
+                    setEditFormError(null);
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Venue *</label>
+                <input
+                  type="text"
+                  required
+                  value={editingEvent.venue}
+                  onChange={e => setEditingEvent({ ...editingEvent, venue: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
               </div>
 
               {/* Date & Times: Spacious 2-row layout */}
@@ -1316,13 +1858,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">6-Digit Code *</label>
+                    <label className="block text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                      Time-In Code (6-Digit) *
+                    </label>
                     <button
                       type="button"
-                      onClick={() => setEditingEvent({ ...editingEvent, joinCode: generate6DigitCode() })}
+                      onClick={() =>
+                        setEditingEvent({
+                          ...editingEvent,
+                          joinCode: generateDistinct6DigitCode(editingEvent.timeOutCode)
+                        })
+                      }
                       className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-semibold underline cursor-pointer"
                     >
                       Randomize
@@ -1338,49 +1887,61 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onChange={e => {
                       const numeric = e.target.value.replace(/\D/g, '').slice(0, 6);
                       setEditingEvent({ ...editingEvent, joinCode: numeric });
+                      setEditFormError(null);
                     }}
                     placeholder="e.g. 849201"
-                    className="w-full px-3 py-2 text-xs font-mono tracking-widest font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    className="w-full px-3 py-2 text-xs font-mono tracking-widest font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                   />
-                  <label className="flex items-center gap-1.5 mt-1.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={editingEvent.showJoinCodeToStudents !== false}
-                      onChange={e => setEditingEvent({ ...editingEvent, showJoinCodeToStudents: e.target.checked })}
-                      className="rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500 h-3.5 w-3.5"
-                    />
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                      {editingEvent.showJoinCodeToStudents !== false ? 'Show code to students' : 'Hide code (venue scan only)'}
-                    </span>
-                  </label>
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Capacity</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-indigo-700 dark:text-indigo-400">
+                      Time-Out Code (6-Digit) *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingEvent({
+                          ...editingEvent,
+                          timeOutCode: generateDistinct6DigitCode(editingEvent.joinCode)
+                        })
+                      }
+                      className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-semibold underline cursor-pointer"
+                    >
+                      Randomize
+                    </button>
+                  </div>
                   <input
-                    type="number"
-                    value={editingEvent.capacity || 200}
-                    onChange={e => setEditingEvent({ ...editingEvent, capacity: parseInt(e.target.value, 10) || 100 })}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    required
+                    value={editingEvent.timeOutCode || ''}
+                    onChange={e => {
+                      const numeric = e.target.value.replace(/\D/g, '').slice(0, 6);
+                      setEditingEvent({ ...editingEvent, timeOutCode: numeric });
+                      setEditFormError(null);
+                    }}
+                    placeholder="e.g. 512904"
+                    className="w-full px-3 py-2 text-xs font-mono tracking-widest font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                   />
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Capacity</label>
+                <input
+                  type="number"
+                  value={editingEvent.capacity || 200}
+                  onChange={e => setEditingEvent({ ...editingEvent, capacity: parseInt(e.target.value, 10) || 100 })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+              </div>
+
               {/* Toggles */}
               <div className="p-3 bg-slate-50 dark:bg-slate-950/60 rounded-lg space-y-2.5 border border-slate-200/60 dark:border-slate-800 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-700 dark:text-slate-300">Code Visibility (Student View)</span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingEvent({ ...editingEvent, showJoinCodeToStudents: editingEvent.showJoinCodeToStudents === false ? true : false })}
-                    className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition-colors cursor-pointer ${
-                      editingEvent.showJoinCodeToStudents !== false
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-300 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    {editingEvent.showJoinCodeToStudents !== false ? 'VISIBLE' : 'HIDDEN'}
-                  </button>
-                </div>
 
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-slate-700 dark:text-slate-300">Time-In Window (Arrival)</span>
@@ -1422,6 +1983,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   />
                 </div>
               </div>
+
+              {editFormError && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{editFormError}</span>
+                </div>
+              )}
 
               <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
                 <button
@@ -1492,6 +2063,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <>
                     <Trash2 className="w-3.5 h-3.5" />
                     Yes, Delete Event
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PROMPT STUDENT SECTION & YEAR UPDATE CONFIRMATION MODAL */}
+      {showRequestUpdateConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 overflow-hidden p-6 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Prompt Student Section &amp; Year Update
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Confirmation required before notifying students
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 space-y-1.5 text-xs text-amber-900 dark:text-amber-200">
+              <p className="font-bold text-slate-900 dark:text-white">Are you sure?</p>
+              <p className="leading-relaxed">
+                This will show a pop-up to all{' '}
+                <strong className="font-semibold">
+                  {studentUpdateStats?.totalStudents ?? 0} registered student(s)
+                </strong>{' '}
+                after they log in, requiring them to manually select and confirm their updated{' '}
+                <strong className="font-semibold">Section</strong> and{' '}
+                <strong className="font-semibold">Year Level</strong> themselves.
+              </p>
+            </div>
+
+            {sections.length === 0 && (
+              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>Please add at least one section in Campus Sections Manager before prompting students.</span>
+              </div>
+            )}
+
+            {sections.length > 0 && (studentUpdateStats?.totalStudents ?? 0) === 0 && (
+              <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>There are currently no registered student accounts to prompt.</span>
+              </div>
+            )}
+
+            <div className="pt-3 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowRequestUpdateConfirm(false)}
+                disabled={requestingStudentUpdate}
+                className="px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRequestStudentUpdate}
+                disabled={
+                  requestingStudentUpdate ||
+                  sections.length === 0 ||
+                  (studentUpdateStats?.totalStudents ?? 0) === 0
+                }
+                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 dark:hover:bg-indigo-500 rounded-lg shadow-xs flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {requestingStudentUpdate ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    Sending Pop-Up...
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5" />
+                    Yes, I&apos;m Sure — Trigger Pop-Up
                   </>
                 )}
               </button>

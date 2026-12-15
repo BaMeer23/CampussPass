@@ -1,6 +1,6 @@
 import React from 'react';
-import { Calendar, QrCode, Shield, Clock, LogOut, Building2, Sun, Moon } from 'lucide-react';
-import { AuthRole, PublicOrganization, StudentProfile } from '../types.js';
+import { Calendar, Shield, Clock, LogOut, LogIn, Building2, Sun, Moon } from 'lucide-react';
+import { AuthRole, EventPhase, PublicOrganization, StudentProfile } from '../types.js';
 
 interface NavbarProps {
   currentTab: 'events' | 'logs' | 'calendar' | 'admin';
@@ -9,7 +9,7 @@ interface NavbarProps {
   student: StudentProfile | null;
   organization: PublicOrganization | null;
   onOpenProfile: () => void;
-  onOpenCheckIn: () => void;
+  onOpenCheckIn: (phase: EventPhase) => void;
   onLogout: () => void;
   isAdmin: boolean;
   isDark: boolean;
@@ -169,16 +169,26 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             ) : null}
 
-            {/* Primary Check-In CTA (Student View) */}
+            {/* Separate Time-In & Time-Out CTAs (Student View) */}
             {!isOrganization && (
-              <button
-                type="button"
-                onClick={onOpenCheckIn}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0 active:scale-95 cursor-pointer"
-              >
-                <QrCode className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span>Check In</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenCheckIn('IN')}
+                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap shrink-0 active:scale-95 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5 shrink-0" />
+                  <span>Time-In</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenCheckIn('OUT')}
+                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap shrink-0 active:scale-95 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span>Time-Out</span>
+                </button>
+              </div>
             )}
 
             {/* Sign Out Button */}

@@ -10,12 +10,13 @@ import {
   ShieldCheck,
   ArrowRight,
   AlertCircle,
-  CheckCircle2,
   KeyRound,
   Sun,
   Moon
 } from 'lucide-react';
 import { AuthRole, PublicOrganization, StudentProfile } from '../types.js';
+import { CAMPUS_DEPARTMENTS } from './DepartmentSelector.js';
+import { CAMPUS_YEAR_LEVELS, getYearLevelFromSection } from './AudienceSelectors.js';
 
 export interface AuthSuccessPayload {
   token: string;
@@ -31,6 +32,54 @@ interface AuthScreenProps {
   onToggleTheme: () => void;
 }
 
+const STUDENT_ID_REGEX = /^\d{4}-\d{5}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function validateStudentIdFormat(raw: string): string | undefined {
+  const val = raw.trim();
+  if (!val) {
+    return 'Please enter your Student ID number.';
+  }
+  if (/[a-zA-Z]/.test(val)) {
+    return 'Letters are not allowed. Use numbers only in the format YYYY-NNNNN (e.g., 2026-00142).';
+  }
+  if (!STUDENT_ID_REGEX.test(val)) {
+    return 'Invalid Student ID format. Use 4 digits, a hyphen, and 5 digits (e.g., 2026-00142).';
+  }
+  return undefined;
+}
+
+function validateEmailFormat(raw: string): string | undefined {
+  const val = raw.trim();
+  if (!val) {
+    return 'Please enter your institutional email address.';
+  }
+  if (!EMAIL_REGEX.test(val)) {
+    return 'Invalid email format. Please enter a valid email address (e.g., name@student.univ.edu).';
+  }
+  return undefined;
+}
+
+function validateLoginIdentifier(raw: string): string | undefined {
+  const val = raw.trim();
+  if (!val) {
+    return 'Please enter your Student ID or institutional email address.';
+  }
+  if (val.includes('@')) {
+    if (!EMAIL_REGEX.test(val)) {
+      return 'Invalid email format. Please enter a valid email address (e.g., name@student.univ.edu).';
+    }
+    return undefined;
+  }
+  if (!STUDENT_ID_REGEX.test(val)) {
+    if (/[a-zA-Z]/.test(val)) {
+      return 'Invalid format. Enter a Student ID like 2026-00142 (numbers only) or a valid email address.';
+    }
+    return 'Invalid Student ID format. Use YYYY-NNNNN (e.g., 2026-00142) or enter your email address.';
+  }
+  return undefined;
+}
+
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   onAuthenticated,
   initialRole = 'student',
@@ -38,11 +87,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onToggleTheme
 }) => {
   const [roleTab, setRoleTab] = useState<AuthRole>(initialRole);
-  const [studentMode, setStudentMode] = useState<'login' | 'register'>('register');
+  const [studentMode, setStudentMode] = useState<'login' | 'register'>('login');
 
   // Student Sign-In form
   const [studentIdentifier, setStudentIdentifier] = useState('');
   const [studentLoginPassword, setStudentLoginPassword] = useState('');
+  const [loginErrors, setLoginErrors] = useState<{ identifier?: string; password?: string }>({});
 
   // Student Registration form
   const [regForm, setRegForm] = useState({
@@ -50,19 +100,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     name: '',
     section: '',
     yearLevel: '1st Year',
-    department: 'College of Computer Studies',
+    department: CAMPUS_DEPARTMENTS[0],
     email: '',
     password: '',
     confirmPassword: ''
   });
+  const [adminSections, setAdminSections] = useState<string[]>([]);
+  const [loadingSections, setLoadingSections] = useState(true);
+  const [regErrors, setRegErrors] = useState<Partial<Record<keyof typeof regForm, string>>>({});
 
-  // Organization Login-Only state
-  const [organizations, setOrganizations] = useState<PublicOrganization[]>([]);
-  const [loadingOrgs, setLoadingOrgs] = useState(true);
-  const [selectedOrgId, setSelectedOrgId] = useState('');
+  // Organization Login-Only state (All-in-one unified login)
   const [orgPasscode, setOrgPasscode] = useState('');
   const [orgConfirmPasscode, setOrgConfirmPasscode] = useState('');
   const [needsOrgSetup, setNeedsOrgSetup] = useState(false);
+  const [orgErrors, setOrgErrors] = useState<{ passcode?: string; confirmPasscode?: string }>({});
 
   // Submission & Feedback state
   const [submitting, setSubmitting] = useState(false);
@@ -72,27 +123,36 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setRoleTab(initialRole);
   }, [initialRole]);
 
+  const loadAdminSections = async () => {
+    setLoadingSections(true);
+    try {
+      const res = await fetch('/api/sections');
+      const data = await res.json();
+      if (res.ok && data.success && Array.isArray(data.sections)) {
+        setAdminSections(data.sections);
+      }
+    } catch {
+      // ignore network error until user interacts
+    } finally {
+      setLoadingSections(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
-    setLoadingOrgs(true);
     fetch('/api/auth/organizations')
       .then(res => res.json())
       .then(data => {
         if (!active) return;
-        if (data.success && Array.isArray(data.organizations)) {
-          setOrganizations(data.organizations);
-          if (data.organizations.length > 0) {
-            setSelectedOrgId(data.organizations[0].id);
-          }
+        if (data.success) {
           setNeedsOrgSetup(Boolean(data.needsSetup));
         }
       })
       .catch(() => {
         // ignore network error until user interacts
-      })
-      .finally(() => {
-        if (active) setLoadingOrgs(false);
       });
+
+    loadAdminSections();
 
     return () => {
       active = false;
@@ -102,11 +162,39 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const switchRole = (nextRole: AuthRole) => {
     setRoleTab(nextRole);
     setErrorMsg(null);
+    setLoginErrors({});
+    setRegErrors({});
+    setOrgErrors({});
+  };
+
+  const switchStudentMode = (nextMode: 'login' | 'register') => {
+    setStudentMode(nextMode);
+    setErrorMsg(null);
+    setLoginErrors({});
+    setRegErrors({});
+    if (nextMode === 'register') {
+      loadAdminSections();
+    }
   };
 
   const handleStudentLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+
+    const nextErrors: { identifier?: string; password?: string } = {};
+    const identErr = validateLoginIdentifier(studentIdentifier);
+    if (identErr) nextErrors.identifier = identErr;
+    if (!studentLoginPassword) {
+      nextErrors.password = 'Please enter your password.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setLoginErrors(nextErrors);
+      setErrorMsg('Please fill out all required fields in the correct format.');
+      return;
+    }
+
+    setLoginErrors({});
     setSubmitting(true);
 
     try {
@@ -120,7 +208,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success || !data.token) {
-        setErrorMsg(data.message || 'Unable to sign in. Check your Student ID/Email and password.');
+        setErrorMsg(
+          data.message || 'Incorrect Student ID, email address, or password. Please try again.'
+        );
         return;
       }
 
@@ -130,7 +220,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         student: data.student
       });
     } catch {
-      setErrorMsg('Network error while signing in. Please try again.');
+      setErrorMsg('Unable to connect to the server while signing in. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -140,16 +230,63 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     e.preventDefault();
     setErrorMsg(null);
 
-    if (regForm.password.length < 6) {
-      setErrorMsg('Password must be at least 6 characters.');
+    const nextErrors: Partial<Record<keyof typeof regForm, string>> = {};
+    const idErr = validateStudentIdFormat(regForm.studentId);
+    if (idErr) nextErrors.studentId = idErr;
+
+    const cleanName = regForm.name.trim();
+    if (!cleanName) {
+      nextErrors.name = 'Please enter your full name.';
+    } else if (cleanName.length < 2) {
+      nextErrors.name = 'Full name must be at least 2 characters long.';
+    }
+
+    const cleanSection = regForm.section.trim();
+    const matchedAdminSection = adminSections.find(
+      s => s.toLowerCase() === cleanSection.toLowerCase()
+    );
+    if (adminSections.length === 0) {
+      nextErrors.section = 'No sections have been created by the administrator yet. Please ask your admin to add at least one section.';
+    } else if (!cleanSection || !matchedAdminSection) {
+      nextErrors.section = 'Please select your section.';
+    }
+
+    const expectedYearForSection = matchedAdminSection
+      ? getYearLevelFromSection(matchedAdminSection)
+      : null;
+
+    if (!regForm.yearLevel.trim()) {
+      nextErrors.yearLevel = 'Please select your year level.';
+    } else if (expectedYearForSection && regForm.yearLevel !== expectedYearForSection) {
+      nextErrors.yearLevel = `Year Level must match ${matchedAdminSection} (${expectedYearForSection}).`;
+    }
+
+    if (!regForm.department.trim()) {
+      nextErrors.department = 'Please select your department or college.';
+    }
+
+    const emailErr = validateEmailFormat(regForm.email);
+    if (emailErr) nextErrors.email = emailErr;
+
+    if (!regForm.password) {
+      nextErrors.password = 'Please create a password.';
+    } else if (regForm.password.length < 6) {
+      nextErrors.password = 'Password must be at least 6 characters long.';
+    }
+
+    if (!regForm.confirmPassword) {
+      nextErrors.confirmPassword = 'Please confirm your password.';
+    } else if (regForm.password !== regForm.confirmPassword) {
+      nextErrors.confirmPassword = 'Passwords do not match. Please re-enter the same password.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setRegErrors(nextErrors);
+      setErrorMsg('Please correct the highlighted fields below before registering.');
       return;
     }
 
-    if (regForm.password !== regForm.confirmPassword) {
-      setErrorMsg('Passwords do not match.');
-      return;
-    }
-
+    setRegErrors({});
     setSubmitting(true);
     try {
       const res = await fetch('/api/auth/student/register', {
@@ -157,7 +294,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           studentId: regForm.studentId.trim(),
-          name: regForm.name.trim(),
+          name: cleanName,
           section: regForm.section.trim(),
           yearLevel: regForm.yearLevel,
           department: regForm.department.trim(),
@@ -168,7 +305,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       const data = await res.json();
       if (!res.ok || !data.success || !data.token) {
-        setErrorMsg(data.message || 'Registration failed. Please review your details.');
+        setErrorMsg(data.message || 'Registration could not be completed. Please review your details.');
         return;
       }
 
@@ -178,7 +315,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         student: data.student
       });
     } catch {
-      setErrorMsg('Network error while creating your student account.');
+      setErrorMsg('Unable to connect to the server while creating your student account.');
     } finally {
       setSubmitting(false);
     }
@@ -188,22 +325,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     e.preventDefault();
     setErrorMsg(null);
 
-    if (!selectedOrgId) {
-      setErrorMsg('Please select a saved organization.');
-      return;
+    const nextErrors: { passcode?: string; confirmPasscode?: string } = {};
+    if (!orgPasscode.trim()) {
+      nextErrors.passcode = 'Please enter the organization passcode.';
+    } else if (needsOrgSetup && orgPasscode.trim().length < 6) {
+      nextErrors.passcode = 'Organization passcode must be at least 6 characters long.';
     }
 
     if (needsOrgSetup) {
-      if (orgPasscode.length < 4) {
-        setErrorMsg('Passcode must be at least 4 characters.');
-        return;
-      }
-      if (orgPasscode !== orgConfirmPasscode) {
-        setErrorMsg('Passcodes do not match.');
-        return;
+      if (!orgConfirmPasscode) {
+        nextErrors.confirmPasscode = 'Please confirm the organization passcode.';
+      } else if (orgPasscode !== orgConfirmPasscode) {
+        nextErrors.confirmPasscode = 'Passcodes do not match. Please re-enter the same passcode.';
       }
     }
 
+    if (Object.keys(nextErrors).length > 0) {
+      setOrgErrors(nextErrors);
+      setErrorMsg('Please fix the required passcode fields below.');
+      return;
+    }
+
+    setOrgErrors({});
     setSubmitting(true);
     try {
       const endpoint = needsOrgSetup
@@ -214,7 +357,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          organizationId: selectedOrgId,
           passcode: orgPasscode
         })
       });
@@ -227,7 +369,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
 
       if (!res.ok || !data.success || !data.token) {
-        setErrorMsg(data.message || 'Invalid organization credentials.');
+        setOrgErrors({ passcode: 'Incorrect organization passcode.' });
+        setErrorMsg(data.message || 'Incorrect organization passcode. Please try again.');
         return;
       }
 
@@ -237,19 +380,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         organization: data.organization
       });
     } catch {
-      setErrorMsg('Network error while signing in to organization console.');
+      setErrorMsg('Unable to connect to the server while signing in to the organization console.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const selectedOrg = organizations.find(o => o.id === selectedOrgId);
-
   const inputBaseClass =
     'w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-600 dark:focus:border-indigo-400 transition-colors';
 
+  const inputErrorClass =
+    'w-full px-3 py-2.5 text-sm rounded-lg border border-rose-500 dark:border-rose-500 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500/25 focus:border-rose-600 dark:focus:border-rose-400 transition-colors';
+
   const inputWithIconClass =
     'w-full pl-9 pr-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-600 dark:focus:border-indigo-400 transition-colors';
+
+  const inputWithIconErrorClass =
+    'w-full pl-9 pr-3 py-2.5 text-sm rounded-lg border border-rose-500 dark:border-rose-500 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500/25 focus:border-rose-600 dark:focus:border-rose-400 transition-colors';
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-between font-sans transition-colors">
@@ -306,10 +453,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 Campus Access Portal · Academic Year 2026
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white text-balance leading-tight">
-                Register as a student or sign in with your organization
+                Sign in or register as a student to access CampusPass
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-md">
-                Students create an individual CampusPass account to RSVP, scan Time-In and Time-Out QR codes, and download verified attendance logs.
+                Students can sign in or create an individual CampusPass account to RSVP, scan Time-In and Time-Out QR codes, and download verified attendance logs.
               </p>
             </div>
 
@@ -324,7 +471,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     Student Accounts
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Open registration using your Student ID, academic section, and email. Your Digital Campus Pass is generated automatically.
+                    Sign in with your Student ID (e.g., 2026-00142) or institutional email, or register a new student account to generate your Digital Campus Pass.
                   </p>
                 </div>
               </div>
@@ -335,10 +482,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
                 <div className="space-y-1">
                   <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Saved Organizations (Login Only)
+                    Campus Organization (Login Only)
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Campus departments and recognized student councils are pre-saved by administration. Select your organization and enter its passcode.
+                    Unified organizer login with a single passcode. Manage events across one, multiple, or all campus departments, year levels, and sections.
                   </p>
                 </div>
               </div>
@@ -378,9 +525,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
 
             <div className="p-6 sm:p-8 space-y-5">
-              {/* Error Banner */}
+              {/* Top Error Alert Banner */}
               {errorMsg && (
-                <div className="p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2.5">
+                <div
+                  role="alert"
+                  className="p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2.5"
+                >
                   <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                   <div className="font-medium leading-relaxed">{errorMsg}</div>
                 </div>
@@ -388,24 +538,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               {roleTab === 'student' ? (
                 <>
-                  {/* Student Sub-Tabs */}
+                  {/* Student Sub-Tabs: Sign In first, then Register */}
                   <div className="flex items-center gap-6 border-b border-slate-200 dark:border-slate-800">
                     <button
                       type="button"
-                      onClick={() => { setStudentMode('register'); setErrorMsg(null); }}
-                      className={`pb-3 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                        studentMode === 'register'
-                          ? 'border-indigo-600 dark:border-indigo-400 text-indigo-600 dark:text-indigo-400'
-                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      <span>Register Student Account</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => { setStudentMode('login'); setErrorMsg(null); }}
+                      onClick={() => switchStudentMode('login')}
                       className={`pb-3 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                         studentMode === 'login'
                           ? 'border-indigo-600 dark:border-indigo-400 text-indigo-600 dark:text-indigo-400'
@@ -415,144 +552,310 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <LogIn className="w-4 h-4" />
                       <span>Student Sign In</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => switchStudentMode('register')}
+                      className={`pb-3 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                        studentMode === 'register'
+                          ? 'border-indigo-600 dark:border-indigo-400 text-indigo-600 dark:text-indigo-400'
+                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>Register Student Account</span>
+                    </button>
                   </div>
 
                   {studentMode === 'register' ? (
-                    <form onSubmit={handleStudentRegister} className="space-y-4">
+                    <form onSubmit={handleStudentRegister} noValidate className="space-y-4">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          <label htmlFor="student-reg-id" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Student ID Number *
                           </label>
                           <div className="relative">
                             <IdCard className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                             <input
+                              id="student-reg-id"
                               type="text"
-                              required
+                              inputMode="numeric"
+                              maxLength={10}
                               value={regForm.studentId}
-                              onChange={e => setRegForm({ ...regForm, studentId: e.target.value })}
-                              placeholder="e.g. 2026-00142"
-                              className={`${inputWithIconClass} font-mono`}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setRegForm({ ...regForm, studentId: val });
+                                if (/[a-zA-Z]/.test(val)) {
+                                  setRegErrors(prev => ({
+                                    ...prev,
+                                    studentId: 'Letters are not allowed. Use numbers only in the format YYYY-NNNNN (e.g., 2026-00142).'
+                                  }));
+                                } else if (regErrors.studentId) {
+                                  const nextErr = STUDENT_ID_REGEX.test(val.trim()) ? undefined : regErrors.studentId;
+                                  setRegErrors(prev => ({ ...prev, studentId: nextErr }));
+                                }
+                              }}
+                              onBlur={() => {
+                                if (regForm.studentId.trim()) {
+                                  const err = validateStudentIdFormat(regForm.studentId);
+                                  setRegErrors(prev => ({ ...prev, studentId: err }));
+                                }
+                              }}
+                              placeholder="e.g., 2026-00142"
+                              className={`${regErrors.studentId ? inputWithIconErrorClass : inputWithIconClass} font-mono`}
                             />
                           </div>
+                          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            Example: <span className="font-mono">2026-00142</span> (numbers only, YYYY-NNNNN)
+                          </p>
+                          {regErrors.studentId && (
+                            <p role="alert" className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              {regErrors.studentId}
+                            </p>
+                          )}
                         </div>
 
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          <label htmlFor="student-reg-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Full Name *
                           </label>
                           <input
+                            id="student-reg-name"
                             type="text"
-                            required
                             value={regForm.name}
-                            onChange={e => setRegForm({ ...regForm, name: e.target.value })}
-                            placeholder="e.g. Maria Santos"
-                            className={inputBaseClass}
+                            onChange={e => {
+                              setRegForm({ ...regForm, name: e.target.value });
+                              if (regErrors.name) setRegErrors(prev => ({ ...prev, name: undefined }));
+                            }}
+                            placeholder="e.g., Maria Santos"
+                            className={regErrors.name ? inputErrorClass : inputBaseClass}
                           />
+                          {regErrors.name && (
+                            <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              {regErrors.name}
+                            </p>
+                          )}
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          <label htmlFor="student-reg-section" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Section *
                           </label>
-                          <input
-                            type="text"
-                            required
-                            value={regForm.section}
-                            onChange={e => setRegForm({ ...regForm, section: e.target.value })}
-                            placeholder="e.g. BSCS 3-A"
-                            className={inputBaseClass}
-                          />
+                          <select
+                            id="student-reg-section"
+                            value={
+                              adminSections.find(
+                                s => s.toLowerCase() === regForm.section.trim().toLowerCase()
+                              ) || ''
+                            }
+                            disabled={adminSections.length === 0}
+                            onChange={e => {
+                              const nextSection = e.target.value;
+                              const linkedYear = getYearLevelFromSection(nextSection);
+                              setRegForm(prev => ({
+                                ...prev,
+                                section: nextSection,
+                                yearLevel: linkedYear || prev.yearLevel
+                              }));
+                              if (regErrors.section || regErrors.yearLevel) {
+                                setRegErrors(prev => ({ ...prev, section: undefined, yearLevel: undefined }));
+                              }
+                            }}
+                            className={`${regErrors.section ? inputErrorClass : inputBaseClass} disabled:opacity-60 disabled:cursor-not-allowed`}
+                          >
+                            {adminSections.length === 0 ? (
+                              <option value="">
+                                {loadingSections ? 'Loading sections...' : 'No sections available yet'}
+                              </option>
+                            ) : (
+                              <>
+                                <option value="">-- Select Section --</option>
+                                {adminSections.map(sec => (
+                                  <option key={sec} value={sec}>
+                                    {sec}
+                                  </option>
+                                ))}
+                              </>
+                            )}
+                          </select>
+                          {regErrors.section ? (
+                            <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              {regErrors.section}
+                            </p>
+                          ) : adminSections.length === 0 && !loadingSections ? (
+                            <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                              No sections have been created by the administrator yet. Please contact your admin before registering.
+                            </p>
+                          ) : (
+                            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                              Section number (1–4) automatically sets your Year Level.
+                            </p>
+                          )}
                         </div>
 
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          <label htmlFor="student-reg-year-level" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Year Level *
                           </label>
                           <select
+                            id="student-reg-year-level"
                             value={regForm.yearLevel}
-                            onChange={e => setRegForm({ ...regForm, yearLevel: e.target.value })}
-                            className={inputBaseClass}
+                            onChange={e => {
+                              const nextYear = e.target.value;
+                              setRegForm(prev => {
+                                const currentSecYear = getYearLevelFromSection(prev.section);
+                                const keepSection = !currentSecYear || currentSecYear === nextYear;
+                                return {
+                                  ...prev,
+                                  yearLevel: nextYear,
+                                  section: keepSection ? prev.section : ''
+                                };
+                              });
+                              if (regErrors.yearLevel) setRegErrors(prev => ({ ...prev, yearLevel: undefined }));
+                            }}
+                            className={regErrors.yearLevel ? inputErrorClass : inputBaseClass}
                           >
-                            <option value="1st Year">1st Year</option>
-                            <option value="2nd Year">2nd Year</option>
-                            <option value="3rd Year">3rd Year</option>
-                            <option value="4th Year">4th Year</option>
-                            <option value="Graduate / Postgrad">Graduate / Postgrad</option>
+                            {CAMPUS_YEAR_LEVELS.map(yr => (
+                              <option key={yr} value={yr}>
+                                {yr}
+                              </option>
+                            ))}
                           </select>
+                          {regForm.section && getYearLevelFromSection(regForm.section) === regForm.yearLevel && (
+                            <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
+                              Linked to section <span className="font-mono">{regForm.section}</span>
+                            </p>
+                          )}
+                          {regErrors.yearLevel && (
+                            <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              {regErrors.yearLevel}
+                            </p>
+                          )}
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          <label htmlFor="student-reg-department" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Department / College *
                           </label>
-                          <input
-                            type="text"
-                            required
+                          <select
+                            id="student-reg-department"
                             value={regForm.department}
-                            onChange={e => setRegForm({ ...regForm, department: e.target.value })}
-                            placeholder="College of Computer Studies"
-                            className={inputBaseClass}
-                          />
+                            onChange={e => {
+                              setRegForm({ ...regForm, department: e.target.value });
+                              if (regErrors.department) setRegErrors(prev => ({ ...prev, department: undefined }));
+                            }}
+                            className={regErrors.department ? inputErrorClass : inputBaseClass}
+                          >
+                            {CAMPUS_DEPARTMENTS.map(dept => (
+                              <option key={dept} value={dept}>
+                                {dept}
+                              </option>
+                            ))}
+                          </select>
+                          {regErrors.department && (
+                            <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              {regErrors.department}
+                            </p>
+                          )}
                         </div>
 
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          <label htmlFor="student-reg-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Institutional Email *
                           </label>
                           <div className="relative">
                             <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                             <input
+                              id="student-reg-email"
                               type="email"
-                              required
                               value={regForm.email}
-                              onChange={e => setRegForm({ ...regForm, email: e.target.value })}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setRegForm({ ...regForm, email: val });
+                                if (regErrors.email && EMAIL_REGEX.test(val.trim())) {
+                                  setRegErrors(prev => ({ ...prev, email: undefined }));
+                                }
+                              }}
+                              onBlur={() => {
+                                if (regForm.email.trim()) {
+                                  const err = validateEmailFormat(regForm.email);
+                                  setRegErrors(prev => ({ ...prev, email: err }));
+                                }
+                              }}
                               placeholder="name@student.univ.edu"
-                              className={inputWithIconClass}
+                              className={regErrors.email ? inputWithIconErrorClass : inputWithIconClass}
                             />
                           </div>
+                          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            Example: <span className="font-mono">name@student.univ.edu</span>
+                          </p>
+                          {regErrors.email && (
+                            <p role="alert" className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              {regErrors.email}
+                            </p>
+                          )}
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                            Password * (min. 6 chars)
+                          <label htmlFor="student-reg-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            Password * (min. 6 characters)
                           </label>
                           <div className="relative">
                             <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                             <input
+                              id="student-reg-password"
                               type="password"
-                              required
-                              minLength={6}
                               value={regForm.password}
-                              onChange={e => setRegForm({ ...regForm, password: e.target.value })}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setRegForm({ ...regForm, password: val });
+                                if (regErrors.password && val.length >= 6) {
+                                  setRegErrors(prev => ({ ...prev, password: undefined }));
+                                }
+                              }}
                               placeholder="Create a password"
-                              className={inputWithIconClass}
+                              className={regErrors.password ? inputWithIconErrorClass : inputWithIconClass}
                             />
                           </div>
+                          {regErrors.password && (
+                            <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              {regErrors.password}
+                            </p>
+                          )}
                         </div>
 
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          <label htmlFor="student-reg-confirm-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Confirm Password *
                           </label>
                           <div className="relative">
                             <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                             <input
+                              id="student-reg-confirm-password"
                               type="password"
-                              required
-                              minLength={6}
                               value={regForm.confirmPassword}
-                              onChange={e => setRegForm({ ...regForm, confirmPassword: e.target.value })}
-                              placeholder="Re-enter password"
-                              className={inputWithIconClass}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setRegForm({ ...regForm, confirmPassword: val });
+                                if (regErrors.confirmPassword && val === regForm.password) {
+                                  setRegErrors(prev => ({ ...prev, confirmPassword: undefined }));
+                                }
+                              }}
+                              placeholder="Re-enter your password"
+                              className={regErrors.confirmPassword ? inputWithIconErrorClass : inputWithIconClass}
                             />
                           </div>
+                          {regErrors.confirmPassword && (
+                            <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              {regErrors.confirmPassword}
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -567,10 +870,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       </button>
 
                       <p className="text-xs text-center text-slate-500 dark:text-slate-400">
-                        Already registered?{' '}
+                        Already have an account?{' '}
                         <button
                           type="button"
-                          onClick={() => { setStudentMode('login'); setErrorMsg(null); }}
+                          onClick={() => switchStudentMode('login')}
                           className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                         >
                           Sign in to your student account
@@ -578,39 +881,63 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       </p>
                     </form>
                   ) : (
-                    <form onSubmit={handleStudentLogin} className="space-y-4">
+                    <form onSubmit={handleStudentLogin} noValidate className="space-y-4">
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        <label htmlFor="student-login-identifier" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                           Student ID or Institutional Email *
                         </label>
                         <div className="relative">
                           <IdCard className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
+                            id="student-login-identifier"
                             type="text"
-                            required
                             value={studentIdentifier}
-                            onChange={e => setStudentIdentifier(e.target.value)}
-                            placeholder="e.g. 2026-00142 or email"
-                            className={inputWithIconClass}
+                            onChange={e => {
+                              const val = e.target.value;
+                              setStudentIdentifier(val);
+                              if (loginErrors.identifier && !validateLoginIdentifier(val)) {
+                                setLoginErrors(prev => ({ ...prev, identifier: undefined }));
+                              }
+                            }}
+                            placeholder="e.g., 2026-00142 or name@student.univ.edu"
+                            className={loginErrors.identifier ? inputWithIconErrorClass : inputWithIconClass}
                           />
                         </div>
+                        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          Example: <span className="font-mono">2026-00142</span> or <span className="font-mono">name@student.univ.edu</span>
+                        </p>
+                        {loginErrors.identifier && (
+                          <p role="alert" className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            {loginErrors.identifier}
+                          </p>
+                        )}
                       </div>
 
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        <label htmlFor="student-login-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                           Password *
                         </label>
                         <div className="relative">
                           <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
+                            id="student-login-password"
                             type="password"
-                            required
                             value={studentLoginPassword}
-                            onChange={e => setStudentLoginPassword(e.target.value)}
+                            onChange={e => {
+                              setStudentLoginPassword(e.target.value);
+                              if (loginErrors.password && e.target.value) {
+                                setLoginErrors(prev => ({ ...prev, password: undefined }));
+                              }
+                            }}
                             placeholder="Enter your password"
-                            className={inputWithIconClass}
+                            className={loginErrors.password ? inputWithIconErrorClass : inputWithIconClass}
                           />
                         </div>
+                        {loginErrors.password && (
+                          <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            {loginErrors.password}
+                          </p>
+                        )}
                       </div>
 
                       <button
@@ -627,7 +954,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         New student on campus?{' '}
                         <button
                           type="button"
-                          onClick={() => { setStudentMode('register'); setErrorMsg(null); }}
+                          onClick={() => switchStudentMode('register')}
                           className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                         >
                           Register a student account
@@ -637,66 +964,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   )}
                 </>
               ) : (
-                /* ORGANIZATION TAB: LOGIN ONLY (PRE-SAVED DATA) */
-                <form onSubmit={handleOrganizationSubmit} className="space-y-4">
+                /* ORGANIZATION TAB: UNIFIED ALL-IN-ONE LOGIN */
+                <form onSubmit={handleOrganizationSubmit} noValidate className="space-y-4">
                   <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-xl flex items-start gap-2.5">
                     <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
                     <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      <strong className="text-slate-900 dark:text-white font-semibold">Login Only:</strong>{' '}
-                      Organization accounts are pre-saved by campus administration. Only students can self-register.
+                      <strong className="text-slate-900 dark:text-white font-semibold">All-in-One Organizer Login:</strong>{' '}
+                      Enter the administration passcode to create and manage events for any department, year level, or section.
                     </div>
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                      Select Saved Organization *
-                    </label>
-                    {loadingOrgs ? (
-                      <div className="p-4 text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-800 text-center">
-                        Loading saved campus organizations...
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {organizations.map(org => {
-                          const isSelected = org.id === selectedOrgId;
-                          return (
-                            <button
-                              key={org.id}
-                              type="button"
-                              onClick={() => setSelectedOrgId(org.id)}
-                              className={`text-left p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-1 cursor-pointer ${
-                                isSelected
-                                  ? 'border-indigo-600 dark:border-indigo-400 bg-indigo-50/70 dark:bg-indigo-950/40 ring-1 ring-indigo-600 dark:ring-indigo-400'
-                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/60 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
-                                  {org.shortCode}
-                                </span>
-                                {isSelected && (
-                                  <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                                )}
-                              </div>
-                              <div className="text-xs font-bold text-slate-900 dark:text-white leading-snug mt-0.5">
-                                {org.name}
-                              </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                {org.email}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {selectedOrg && (
-                    <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between px-0.5">
-                      <span>Selected unit: <strong className="text-slate-800 dark:text-slate-200">{selectedOrg.department}</strong></span>
-                      <span className="font-mono text-[11px]">{selectedOrg.roleLabel}</span>
-                    </div>
-                  )}
 
                   {needsOrgSetup ? (
                     <div className="space-y-3 p-4 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-xl">
@@ -704,59 +980,81 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         First-Time Passcode Setup Required
                       </div>
                       <p className="text-xs text-amber-800 dark:text-amber-300/90 leading-relaxed">
-                        No organizer passcode has been configured on this instance yet. Set the organization passcode now to unlock the console.
+                        No organizer passcode has been configured yet. Set an organization passcode below to unlock the organizer console.
                       </p>
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Create Organization Passcode *
+                        <label htmlFor="org-setup-passcode" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Create Organization Passcode * (min. 6 characters)
                         </label>
                         <input
+                          id="org-setup-passcode"
                           type="password"
-                          required
-                          minLength={4}
                           value={orgPasscode}
-                          onChange={e => setOrgPasscode(e.target.value)}
-                          placeholder="Enter new organizer passcode"
-                          className={inputBaseClass}
+                          onChange={e => {
+                            setOrgPasscode(e.target.value);
+                            if (orgErrors.passcode) setOrgErrors(prev => ({ ...prev, passcode: undefined }));
+                          }}
+                          placeholder="Enter a new organizer passcode"
+                          className={orgErrors.passcode ? inputErrorClass : inputBaseClass}
                         />
+                        {orgErrors.passcode && (
+                          <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            {orgErrors.passcode}
+                          </p>
+                        )}
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        <label htmlFor="org-setup-confirm-passcode" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                           Confirm Passcode *
                         </label>
                         <input
+                          id="org-setup-confirm-passcode"
                           type="password"
-                          required
-                          minLength={4}
                           value={orgConfirmPasscode}
-                          onChange={e => setOrgConfirmPasscode(e.target.value)}
-                          placeholder="Confirm organizer passcode"
-                          className={inputBaseClass}
+                          onChange={e => {
+                            setOrgConfirmPasscode(e.target.value);
+                            if (orgErrors.confirmPasscode) setOrgErrors(prev => ({ ...prev, confirmPasscode: undefined }));
+                          }}
+                          placeholder="Re-enter the organizer passcode"
+                          className={orgErrors.confirmPasscode ? inputErrorClass : inputBaseClass}
                         />
+                        {orgErrors.confirmPasscode && (
+                          <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            {orgErrors.confirmPasscode}
+                          </p>
+                        )}
                       </div>
                     </div>
                   ) : (
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      <label htmlFor="org-login-passcode" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Organization Passcode *
                       </label>
                       <div className="relative">
                         <KeyRound className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                         <input
+                          id="org-login-passcode"
                           type="password"
-                          required
                           value={orgPasscode}
-                          onChange={e => setOrgPasscode(e.target.value)}
-                          placeholder="Enter organizer passcode"
-                          className={`${inputWithIconClass} font-mono tracking-wider`}
+                          onChange={e => {
+                            setOrgPasscode(e.target.value);
+                            if (orgErrors.passcode) setOrgErrors(prev => ({ ...prev, passcode: undefined }));
+                          }}
+                          placeholder="Enter your organizer passcode"
+                          className={`${orgErrors.passcode ? inputWithIconErrorClass : inputWithIconClass} font-mono tracking-wider`}
                         />
                       </div>
+                      {orgErrors.passcode && (
+                        <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                          {orgErrors.passcode}
+                        </p>
+                      )}
                     </div>
                   )}
 
                   <button
                     type="submit"
-                    disabled={submitting || loadingOrgs || !selectedOrgId}
+                    disabled={submitting}
                     className="w-full py-2.5 px-4 text-xs sm:text-sm font-bold text-white bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 rounded-xl shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                   >
                     <LogIn className="w-4 h-4" />
@@ -780,7 +1078,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <div className="max-w-6xl mx-auto px-4 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
           <span className="font-semibold text-slate-700 dark:text-slate-300">CampusPass Hub</span>
           <span aria-hidden="true">·</span>
-          <span>Student Registration & Pre-Saved Organization Portal</span>
+          <span>Student Portal & Campus Organization Console</span>
         </div>
       </footer>
     </div>

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, Camera, QrCode, KeyRound, CheckCircle2, AlertCircle, RefreshCw, Upload, Sparkles } from 'lucide-react';
+import { X, Camera, QrCode, KeyRound, CheckCircle2, AlertCircle, RefreshCw, Upload, LogIn, LogOut } from 'lucide-react';
 import jsQR from 'jsqr';
 import { CampusEvent, EventPhase, StudentProfile, CheckInResponse } from '../types.js';
 import { playSuccessChime, playErrorBuzz } from '../utils/audio.js';
@@ -7,7 +7,6 @@ import { playSuccessChime, playErrorBuzz } from '../utils/audio.js';
 interface CheckInModalProps {
   isOpen: boolean;
   onClose: () => void;
-  events: CampusEvent[];
   student: StudentProfile;
   preSelectedEvent?: CampusEvent | null;
   preSelectedPhase?: EventPhase;
@@ -18,18 +17,18 @@ interface CheckInModalProps {
 export const CheckInModal: React.FC<CheckInModalProps> = ({
   isOpen,
   onClose,
-  events,
   student,
   preSelectedEvent,
   preSelectedPhase = 'IN',
   onSuccess,
   authFetch
 }) => {
-  const [phase, setPhase] = useState<EventPhase>(preSelectedPhase);
+  const phase: EventPhase = preSelectedPhase;
+  const isTimeIn = phase === 'IN';
+
   const [method, setMethod] = useState<'camera' | 'code' | 'file'>('camera');
-  const [selectedEventId, setSelectedEventId] = useState<string>(preSelectedEvent?.id || '');
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
-  
+
   // Camera state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -43,24 +42,19 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
   const [result, setResult] = useState<CheckInResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Sync props
+  // Reset modal state whenever opened or phase changes
   useEffect(() => {
-    if (preSelectedEvent) {
-      setSelectedEventId(preSelectedEvent.id);
-    } else if (events.length > 0 && !selectedEventId) {
-      setSelectedEventId(events[0].id);
+    if (isOpen) {
+      setResult(null);
+      setErrorMsg(null);
+      setJoinCodeInput('');
+      setMethod('camera');
     }
-  }, [preSelectedEvent, events]);
-
-  useEffect(() => {
-    if (preSelectedPhase) {
-      setPhase(preSelectedPhase);
-    }
-  }, [preSelectedPhase]);
+  }, [isOpen, preSelectedPhase, preSelectedEvent?.id]);
 
   // Manage camera lifecycle
   useEffect(() => {
-    if (isOpen && method === 'camera') {
+    if (isOpen && method === 'camera' && !result) {
       startCamera();
     } else {
       stopCamera();
@@ -69,7 +63,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
     return () => {
       stopCamera();
     };
-  }, [isOpen, method]);
+  }, [isOpen, method, result]);
 
   const startCamera = async () => {
     stopCamera();
@@ -77,7 +71,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
 
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError('Camera access not supported on this browser. Use Join Code instead.');
+        setCameraError('Camera access is not supported on this browser. Please use the Event Join Code tab.');
         setMethod('code');
         return;
       }
@@ -96,7 +90,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
       }
     } catch (err: any) {
       console.warn('Camera stream error:', err);
-      setCameraError('Unable to access camera or permission denied. You can enter the Join Code manually below.');
+      setCameraError('Unable to access camera or permission denied. You can enter the 6-digit Event Join Code instead.');
       setCameraActive(false);
     }
   };
@@ -133,40 +127,48 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
 
       if (code && code.data) {
         handleQrPayload(code.data);
-        return; // stop scanning after detection
+        return;
       }
     }
 
     animationFrameId.current = requestAnimationFrame(scanFrame);
   };
 
-  // Process decoded QR payload
+  // Process decoded QR payload strictly for the active phase (Time-In only or Time-Out only)
   const handleQrPayload = async (rawText: string) => {
     stopCamera();
 
-    let targetEventId = selectedEventId;
+    let targetEventId = '';
     let targetJoinCode = '';
-    let targetPhase = phase;
 
     try {
       const parsed = JSON.parse(rawText);
+      if (parsed.phase && (parsed.phase === 'IN' || parsed.phase === 'OUT') && parsed.phase !== phase) {
+        setErrorMsg(
+          isTimeIn
+            ? 'This QR code is for Time-Out. Please open Time-Out to scan it.'
+            : 'This QR code is for Time-In. Please open Time-In to scan it.'
+        );
+        playErrorBuzz();
+        return;
+      }
       if (parsed.eventId) targetEventId = parsed.eventId;
       if (parsed.joinCode) targetJoinCode = parsed.joinCode;
-      if (parsed.phase && (parsed.phase === 'IN' || parsed.phase === 'OUT')) {
-        targetPhase = parsed.phase;
-        setPhase(parsed.phase);
-      }
     } catch {
-      // Fallback: check if text is 6-letter join code
       if (rawText.trim().length <= 10) {
         targetJoinCode = rawText.trim();
       }
     }
 
+    if (!targetEventId && !targetJoinCode) {
+      setErrorMsg('Invalid QR code format. Please scan an official CampusPass event QR code.');
+      playErrorBuzz();
+      return;
+    }
+
     await executeCheckIn({
       eventId: targetEventId || undefined,
       joinCode: targetJoinCode || undefined,
-      phase: targetPhase,
       method: 'qr'
     });
   };
@@ -191,7 +193,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
           if (decoded && decoded.data) {
             handleQrPayload(decoded.data);
           } else {
-            setErrorMsg('No readable QR code found in uploaded image. Please try another image or manual code.');
+            setErrorMsg('No readable QR code found in the uploaded image. Please try another image or enter the 6-digit code.');
             playErrorBuzz();
           }
         }
@@ -201,44 +203,38 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
     reader.readAsDataURL(file);
   };
 
-  // Execute check in API call
-  const executeCheckIn = async (overrideParams?: {
+  // Execute check-in / check-out API call
+  const executeCheckIn = async (overrideParams: {
     eventId?: string;
     joinCode?: string;
-    phase?: EventPhase;
-    method?: 'qr' | 'code';
+    method: 'qr' | 'code';
   }) => {
     setSubmitting(true);
     setErrorMsg(null);
     setResult(null);
-
-    const submitPhase = overrideParams?.phase || phase;
-    const submitMethod = overrideParams?.method || (method === 'code' ? 'code' : 'qr');
-    const submitEventId = overrideParams?.eventId || selectedEventId;
-    const submitJoinCode = overrideParams?.joinCode || joinCodeInput.trim();
 
     try {
       const response = await authFetch('/api/check-in', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          eventId: submitEventId || undefined,
-          joinCode: submitJoinCode || undefined,
-          phase: submitPhase,
+          eventId: overrideParams.eventId || undefined,
+          joinCode: overrideParams.joinCode || undefined,
+          phase,
           studentId: student.studentId,
           name: student.name,
           section: student.section,
           yearLevel: student.yearLevel,
           department: student.department,
           email: student.email,
-          method: submitMethod
+          method: overrideParams.method
         })
       });
 
       const data: CheckInResponse = await response.json();
 
       if (!response.ok || !data.success) {
-        setErrorMsg(data.message || 'Check-in failed. Please verify window status.');
+        setErrorMsg(data.message || `${isTimeIn ? 'Time-In' : 'Time-Out'} failed. Please verify the code and window status.`);
         playErrorBuzz();
       } else {
         setResult(data);
@@ -247,7 +243,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
         onSuccess();
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'Network error occurred. Try again.');
+      setErrorMsg(err.message || 'Network error occurred. Please try again.');
       playErrorBuzz();
     } finally {
       setSubmitting(false);
@@ -256,14 +252,17 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!joinCodeInput.trim() && !selectedEventId) {
-      setErrorMsg('Please enter a Join Code or choose an event.');
+    const cleanCode = joinCodeInput.trim();
+    if (!cleanCode) {
+      setErrorMsg('Please enter the 6-digit event code.');
+      return;
+    }
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setErrorMsg('Invalid code format. Please enter all 6 digits of the event code.');
       return;
     }
     executeCheckIn({
-      joinCode: joinCodeInput.trim() || undefined,
-      eventId: selectedEventId || undefined,
-      phase,
+      joinCode: cleanCode,
       method: 'code'
     });
   };
@@ -282,104 +281,115 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
       <div className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl max-w-lg w-full border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
-        
-        {/* Header */}
+
+        {/* Header: Strictly Time-In OR Time-Out */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">Dual-Phase Attendance Check-In</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Record Arrival (Time-In) or Departure (Time-Out)</p>
+          <div className="flex items-center gap-3">
+            <div
+              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                isTimeIn
+                  ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60'
+                  : 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/60'
+              }`}
+            >
+              {isTimeIn ? <LogIn className="w-4 h-4" /> : <LogOut className="w-4 h-4" />}
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                {isTimeIn ? 'Time-In Check-In' : 'Time-Out Check-Out'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {preSelectedEvent
+                  ? `${preSelectedEvent.title} · ${isTimeIn ? 'Arrival Only' : 'Departure Only'}`
+                  : isTimeIn
+                  ? 'Record your event arrival (Time-In)'
+                  : 'Record your event departure (Time-Out)'}
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close modal"
             className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Phase Selector Segmented Control */}
-        <div className="px-6 pt-4 pb-2">
-          <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
-            Attendance Phase
-          </label>
-          <div className="grid grid-cols-2 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg gap-1 border border-slate-200/70 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => { setPhase('IN'); resetForNext(); }}
-              className={`py-2 px-3 text-xs font-bold rounded-md transition-all whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
-                phase === 'IN'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <span>TIME-IN (Arrival)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => { setPhase('OUT'); resetForNext(); }}
-              className={`py-2 px-3 text-xs font-bold rounded-md transition-all whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
-                phase === 'OUT'
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <span>TIME-OUT (Departure)</span>
-            </button>
-          </div>
-        </div>
-
         {/* Success Result View */}
         {result && result.record ? (
           <div className="p-6 text-center space-y-4 overflow-y-auto">
-            <div className={`w-14 h-14 mx-auto rounded-full flex items-center justify-center ${
-              result.record.status === 'completed'
-                ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400'
-                : 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400'
-            }`}>
+            <div
+              className={`w-14 h-14 mx-auto rounded-full flex items-center justify-center ${
+                isTimeIn
+                  ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400'
+              }`}
+            >
               <CheckCircle2 className="w-8 h-8" />
             </div>
 
             <div>
-              <span className={`text-xs font-semibold px-2 py-0.5 rounded ${
-                result.record.status === 'completed'
-                  ? 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300'
-                  : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
-              }`}>
-                {result.record.status === 'completed' ? 'Full Attendance Completed' : `${phase === 'IN' ? 'Time-In' : 'Time-Out'} Recorded`}
+              <span
+                className={`text-xs font-semibold px-2.5 py-0.5 rounded ${
+                  isTimeIn
+                    ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300'
+                }`}
+              >
+                {isTimeIn
+                  ? 'Time-In Recorded'
+                  : result.record.status === 'completed'
+                  ? 'Time-Out Recorded · Completed'
+                  : 'Time-Out Recorded'}
               </span>
               <h3 className="text-lg font-bold text-slate-900 dark:text-white mt-2">
                 {result.message}
               </h3>
             </div>
 
-            {/* Attendance Receipt */}
+            {/* Receipt */}
             <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-4 text-left space-y-2 text-xs">
               <div className="flex justify-between border-b border-slate-200/60 dark:border-slate-800 pb-1.5">
                 <span className="text-slate-500 dark:text-slate-400">Event</span>
-                <span className="font-semibold text-slate-900 dark:text-white text-right">{result.event?.title || result.record.eventTitle}</span>
+                <span className="font-semibold text-slate-900 dark:text-white text-right">
+                  {result.event?.title || result.record.eventTitle}
+                </span>
               </div>
               <div className="flex justify-between border-b border-slate-200/60 dark:border-slate-800 pb-1.5">
                 <span className="text-slate-500 dark:text-slate-400">Participant</span>
-                <span className="font-semibold text-slate-900 dark:text-white">{result.record.name} ({result.record.studentId})</span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {result.record.name} ({result.record.studentId})
+                </span>
               </div>
               <div className="flex justify-between border-b border-slate-200/60 dark:border-slate-800 pb-1.5">
                 <span className="text-slate-500 dark:text-slate-400">Section & Year</span>
-                <span className="text-slate-800 dark:text-slate-200">{result.record.section} · {result.record.yearLevel}</span>
+                <span className="text-slate-800 dark:text-slate-200">
+                  {result.record.section} · {result.record.yearLevel}
+                </span>
               </div>
-              {result.record.timeIn && (
-                <div className="flex justify-between border-b border-slate-200/60 dark:border-slate-800 pb-1.5">
+              {isTimeIn && result.record.timeIn && (
+                <div className="flex justify-between">
                   <span className="text-slate-500 dark:text-slate-400">Time-In (Recorded)</span>
                   <span className="font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
-                    {new Date(result.record.timeIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    {new Date(result.record.timeIn).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit'
+                    })}
                   </span>
                 </div>
               )}
-              {result.record.timeOut && (
+              {!isTimeIn && result.record.timeOut && (
                 <div className="flex justify-between">
                   <span className="text-slate-500 dark:text-slate-400">Time-Out (Recorded)</span>
                   <span className="font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-400">
-                    {new Date(result.record.timeOut).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    {new Date(result.record.timeOut).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit'
+                    })}
                   </span>
                 </div>
               )}
@@ -406,10 +416,13 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
           <div className="p-6 space-y-4 overflow-y-auto">
             {/* Error banner */}
             {errorMsg && (
-              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 rounded-lg text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+              <div
+                role="alert"
+                className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 rounded-lg text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2"
+              >
                 <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                 <div className="flex-1">
-                  <span className="font-semibold">Check-in Notice: </span>
+                  <span className="font-semibold">{isTimeIn ? 'Time-In Notice: ' : 'Time-Out Notice: '}</span>
                   {errorMsg}
                 </div>
               </div>
@@ -419,7 +432,10 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
             <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800 pb-2">
               <button
                 type="button"
-                onClick={() => setMethod('camera')}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setMethod('camera');
+                }}
                 className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                   method === 'camera'
                     ? 'bg-slate-900 dark:bg-indigo-600 text-white'
@@ -431,7 +447,10 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setMethod('code')}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setMethod('code');
+                }}
                 className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                   method === 'code'
                     ? 'bg-slate-900 dark:bg-indigo-600 text-white'
@@ -443,7 +462,10 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setMethod('file')}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setMethod('file');
+                }}
                 className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                   method === 'file'
                     ? 'bg-slate-900 dark:bg-indigo-600 text-white'
@@ -492,7 +514,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
                 </div>
 
                 <p className="text-center text-xs text-slate-500 dark:text-slate-400">
-                  Aim device at the Event Projector QR code to automatically check {phase === 'IN' ? 'IN' : 'OUT'}.
+                  Aim your camera at the Event Projector {isTimeIn ? 'Time-In' : 'Time-Out'} QR code.
                 </p>
               </div>
             )}
@@ -516,57 +538,49 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
                       <QrCode className="w-5 h-5" />
                     </div>
                     <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      Upload QR screenshot or photo
+                      Upload {isTimeIn ? 'Time-In' : 'Time-Out'} QR screenshot or photo
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Supports PNG, JPG, WEBP from your phone gallery
+                      Supports PNG, JPG, and WEBP images from your device
                     </span>
                   </label>
                 </div>
               </div>
             )}
 
-            {/* MANUAL JOIN CODE */}
+            {/* MANUAL JOIN CODE (NO SELECT ACTIVE EVENT DROPDOWN) */}
             {method === 'code' && (
-              <form onSubmit={handleManualSubmit} className="space-y-4">
+              <form onSubmit={handleManualSubmit} noValidate className="space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    6-Digit Event Code
+                  <label htmlFor="manual-join-code" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    6-Digit {isTimeIn ? 'Time-In' : 'Time-Out'} Code *
                   </label>
                   <input
+                    id="manual-join-code"
                     type="text"
                     inputMode="numeric"
-                    pattern="[0-9]{6}"
                     maxLength={6}
                     value={joinCodeInput}
-                    onChange={e => setJoinCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="Enter 6-digit code (e.g. 123456)"
+                    onChange={e => {
+                      setJoinCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder="Enter 6-digit code (e.g., 123456)"
                     className="w-full px-3 py-2.5 text-base font-mono font-bold tracking-widest rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 text-center"
                   />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Or Select Active Event
-                  </label>
-                  <select
-                    value={selectedEventId}
-                    onChange={e => setSelectedEventId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                  >
-                    <option value="">-- Choose Event --</option>
-                    {events.map(ev => (
-                      <option key={ev.id} value={ev.id}>
-                        {ev.title} {ev.joinCode ? `(${ev.joinCode})` : ''} - {phase === 'IN' ? (ev.inWindowActive ? 'IN Window OPEN' : 'IN Closed') : (ev.outWindowActive ? 'OUT Window OPEN' : 'OUT Closed')}
-                      </option>
-                    ))}
-                  </select>
+                  <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                    Enter the 6-digit {isTimeIn ? 'Time-In' : 'Time-Out'} code shown on the event projector.
+                  </p>
                 </div>
 
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-2.5 px-4 text-xs font-bold text-white bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                  className={`w-full py-2.5 px-4 text-xs font-bold text-white rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer ${
+                    isTimeIn
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
                 >
                   {submitting ? (
                     <>
@@ -574,7 +588,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
                       Verifying with Server...
                     </>
                   ) : (
-                    <span>Submit {phase === 'IN' ? 'Time-In' : 'Time-Out'}</span>
+                    <span>{isTimeIn ? 'Submit Time-In' : 'Submit Time-Out'}</span>
                   )}
                 </button>
               </form>
@@ -582,7 +596,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({
 
             {/* Current student identifier summary */}
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-              <span>Checking in as:</span>
+              <span>{isTimeIn ? 'Timing in as:' : 'Timing out as:'}</span>
               <span className="font-semibold text-slate-800 dark:text-slate-200">
                 {student.name} · {student.section}
               </span>
