@@ -99,7 +99,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     studentId: '',
     name: '',
     section: '',
-    yearLevel: '1st Year',
+    yearLevel: '',
     department: CAMPUS_DEPARTMENTS[0],
     email: '',
     password: '',
@@ -638,103 +638,155 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        <div>
-                          <label htmlFor="student-reg-section" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                            Section *
-                          </label>
-                          <select
-                            id="student-reg-section"
-                            value={
-                              adminSections.find(
-                                s => s.toLowerCase() === regForm.section.trim().toLowerCase()
-                              ) || ''
-                            }
-                            disabled={adminSections.length === 0}
-                            onChange={e => {
-                              const nextSection = e.target.value;
-                              const linkedYear = getYearLevelFromSection(nextSection);
-                              setRegForm(prev => ({
-                                ...prev,
-                                section: nextSection,
-                                yearLevel: linkedYear || prev.yearLevel
-                              }));
-                              if (regErrors.section || regErrors.yearLevel) {
-                                setRegErrors(prev => ({ ...prev, section: undefined, yearLevel: undefined }));
-                              }
-                            }}
-                            className={`${regErrors.section ? inputErrorClass : inputBaseClass} disabled:opacity-60 disabled:cursor-not-allowed`}
-                          >
-                            {adminSections.length === 0 ? (
-                              <option value="">
-                                {loadingSections ? 'Loading sections...' : 'No sections available yet'}
-                              </option>
-                            ) : (
-                              <>
-                                <option value="">-- Select Section --</option>
-                                {adminSections.map(sec => (
-                                  <option key={sec} value={sec}>
-                                    {sec}
+                      {(() => {
+                        const filteredSectionsForYear = regForm.yearLevel
+                          ? adminSections.filter(
+                              sec => getYearLevelFromSection(sec) === regForm.yearLevel
+                            )
+                          : adminSections;
+                        const matchedCurrentSection =
+                          filteredSectionsForYear.find(
+                            s => s.toLowerCase() === regForm.section.trim().toLowerCase()
+                          ) || '';
+                        const yearHasNoSections =
+                          Boolean(regForm.yearLevel) &&
+                          adminSections.length > 0 &&
+                          filteredSectionsForYear.length === 0;
+
+                        return (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                            <div>
+                              <label htmlFor="student-reg-year-level" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                Year Level *
+                              </label>
+                              <select
+                                id="student-reg-year-level"
+                                value={regForm.yearLevel}
+                                disabled={adminSections.length === 0}
+                                onChange={e => {
+                                  const nextYear = e.target.value;
+                                  const matchingSections = nextYear
+                                    ? adminSections.filter(s => getYearLevelFromSection(s) === nextYear)
+                                    : [];
+                                  setRegForm(prev => {
+                                    if (!nextYear) {
+                                      return { ...prev, yearLevel: '', section: '' };
+                                    }
+                                    const currentSecYear = getYearLevelFromSection(prev.section);
+                                    const currentStillValid =
+                                      currentSecYear === nextYear &&
+                                      matchingSections.some(
+                                        s => s.toLowerCase() === prev.section.trim().toLowerCase()
+                                      );
+                                    const nextSection = currentStillValid
+                                      ? prev.section
+                                      : matchingSections.length === 1
+                                      ? matchingSections[0]
+                                      : '';
+                                    return {
+                                      ...prev,
+                                      yearLevel: nextYear,
+                                      section: nextSection
+                                    };
+                                  });
+                                  setRegErrors(prev => ({
+                                    ...prev,
+                                    yearLevel: undefined,
+                                    section: undefined
+                                  }));
+                                }}
+                                className={`${regErrors.yearLevel ? inputErrorClass : inputBaseClass} disabled:opacity-60 disabled:cursor-not-allowed`}
+                              >
+                                <option value="">-- Select Year Level --</option>
+                                {CAMPUS_YEAR_LEVELS.map(yr => (
+                                  <option key={yr} value={yr}>
+                                    {yr}
                                   </option>
                                 ))}
-                              </>
-                            )}
-                          </select>
-                          {regErrors.section ? (
-                            <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                              {regErrors.section}
-                            </p>
-                          ) : adminSections.length === 0 && !loadingSections ? (
-                            <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
-                              No sections have been created by the administrator yet. Please contact your admin before registering.
-                            </p>
-                          ) : (
-                            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                              Section number (1–4) automatically sets your Year Level.
-                            </p>
-                          )}
-                        </div>
+                              </select>
+                              {matchedCurrentSection &&
+                              getYearLevelFromSection(matchedCurrentSection) === regForm.yearLevel ? (
+                                <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
+                                  Linked to section <span className="font-mono">{matchedCurrentSection}</span>
+                                </p>
+                              ) : (
+                                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                  Selecting Year Level filters matching sections (1–4).
+                                </p>
+                              )}
+                              {regErrors.yearLevel && (
+                                <p role="alert" className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                  {regErrors.yearLevel}
+                                </p>
+                              )}
+                            </div>
 
-                        <div>
-                          <label htmlFor="student-reg-year-level" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                            Year Level *
-                          </label>
-                          <select
-                            id="student-reg-year-level"
-                            value={regForm.yearLevel}
-                            onChange={e => {
-                              const nextYear = e.target.value;
-                              setRegForm(prev => {
-                                const currentSecYear = getYearLevelFromSection(prev.section);
-                                const keepSection = !currentSecYear || currentSecYear === nextYear;
-                                return {
-                                  ...prev,
-                                  yearLevel: nextYear,
-                                  section: keepSection ? prev.section : ''
-                                };
-                              });
-                              if (regErrors.yearLevel) setRegErrors(prev => ({ ...prev, yearLevel: undefined }));
-                            }}
-                            className={regErrors.yearLevel ? inputErrorClass : inputBaseClass}
-                          >
-                            {CAMPUS_YEAR_LEVELS.map(yr => (
-                              <option key={yr} value={yr}>
-                                {yr}
-                              </option>
-                            ))}
-                          </select>
-                          {regForm.section && getYearLevelFromSection(regForm.section) === regForm.yearLevel && (
-                            <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
-                              Linked to section <span className="font-mono">{regForm.section}</span>
-                            </p>
-                          )}
-                          {regErrors.yearLevel && (
-                            <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                              {regErrors.yearLevel}
-                            </p>
-                          )}
-                        </div>
-                      </div>
+                            <div>
+                              <label htmlFor="student-reg-section" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                Section *
+                              </label>
+                              <select
+                                id="student-reg-section"
+                                value={matchedCurrentSection}
+                                disabled={adminSections.length === 0 || yearHasNoSections}
+                                onChange={e => {
+                                  const nextSection = e.target.value;
+                                  const linkedYear = getYearLevelFromSection(nextSection);
+                                  setRegForm(prev => ({
+                                    ...prev,
+                                    section: nextSection,
+                                    yearLevel: linkedYear || prev.yearLevel
+                                  }));
+                                  if (regErrors.section || regErrors.yearLevel) {
+                                    setRegErrors(prev => ({ ...prev, section: undefined, yearLevel: undefined }));
+                                  }
+                                }}
+                                className={`${regErrors.section ? inputErrorClass : inputBaseClass} disabled:opacity-60 disabled:cursor-not-allowed`}
+                              >
+                                {adminSections.length === 0 ? (
+                                  <option value="">
+                                    {loadingSections ? 'Loading sections...' : 'No sections available yet'}
+                                  </option>
+                                ) : yearHasNoSections ? (
+                                  <option value="">
+                                    No {regForm.yearLevel} sections available yet
+                                  </option>
+                                ) : (
+                                  <>
+                                    <option value="">
+                                      {regForm.yearLevel
+                                        ? `-- Select ${regForm.yearLevel} Section --`
+                                        : '-- Select Section --'}
+                                    </option>
+                                    {filteredSectionsForYear.map(sec => (
+                                      <option key={sec} value={sec}>
+                                        {sec}
+                                      </option>
+                                    ))}
+                                  </>
+                                )}
+                              </select>
+                              {regErrors.section ? (
+                                <p role="alert" className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                  {regErrors.section}
+                                </p>
+                              ) : adminSections.length === 0 && !loadingSections ? (
+                                <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                  No sections have been created by the administrator yet. Please contact your admin before registering.
+                                </p>
+                              ) : yearHasNoSections ? (
+                                <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                  No sections added for {regForm.yearLevel} yet. Pick another Year Level or ask your admin to add one.
+                                </p>
+                              ) : (
+                                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                  Section number (1–4) automatically sets your Year Level.
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         <div>

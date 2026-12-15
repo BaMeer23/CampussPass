@@ -128,73 +128,98 @@ export const SectionYearUpdateModal: React.FC<SectionYearUpdateModalProps> = ({
                 </p>
               </div>
 
-              <div>
-                <label htmlFor="popup-update-section" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Section *
-                </label>
-                <select
-                  id="popup-update-section"
-                  value={matchedSection}
-                  disabled={availableSections.length === 0}
-                  onChange={e => {
-                    const nextSec = e.target.value;
-                    const linkedYear = getYearLevelFromSection(nextSec);
-                    setSection(nextSec);
-                    if (linkedYear) {
-                      setYearLevel(linkedYear);
-                    }
-                    setErrorMsg(null);
-                  }}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  {availableSections.length === 0 ? (
-                    <option value="">No sections available yet</option>
-                  ) : (
-                    <>
-                      <option value="">-- Select Your Section --</option>
-                      {availableSections.map(sec => (
-                        <option key={sec} value={sec}>
-                          {sec}
-                        </option>
-                      ))}
-                    </>
-                  )}
-                </select>
-                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  Section number (1–4) automatically sets your Year Level.
-                </p>
-              </div>
+              {(() => {
+                const filteredSections = yearLevel
+                  ? availableSections.filter(sec => getYearLevelFromSection(sec) === yearLevel)
+                  : availableSections;
+                const matchedFilteredSection =
+                  filteredSections.find(s => s.toLowerCase() === section.trim().toLowerCase()) || '';
+                const yearHasNoSections =
+                  Boolean(yearLevel) && availableSections.length > 0 && filteredSections.length === 0;
 
-              <div>
-                <label htmlFor="popup-update-year" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Year Level *
-                </label>
-                <select
-                  id="popup-update-year"
-                  value={yearLevel}
-                  onChange={e => {
-                    const nextYear = e.target.value;
-                    setYearLevel(nextYear);
-                    const secYear = getYearLevelFromSection(section);
-                    if (secYear && secYear !== nextYear) {
-                      setSection('');
-                    }
-                    setErrorMsg(null);
-                  }}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                >
-                  {CAMPUS_YEAR_LEVELS.map(yr => (
-                    <option key={yr} value={yr}>
-                      {yr}
-                    </option>
-                  ))}
-                </select>
-                {matchedSection && expectedYear === yearLevel && (
-                  <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
-                    Linked to section <span className="font-mono">{matchedSection}</span>
-                  </p>
-                )}
-              </div>
+                return (
+                  <>
+                    <div>
+                      <label htmlFor="popup-update-year" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        Year Level *
+                      </label>
+                      <select
+                        id="popup-update-year"
+                        value={yearLevel}
+                        disabled={availableSections.length === 0}
+                        onChange={e => {
+                          const nextYear = e.target.value;
+                          setYearLevel(nextYear);
+                          const matchingSections = nextYear
+                            ? availableSections.filter(s => getYearLevelFromSection(s) === nextYear)
+                            : [];
+                          const secYear = getYearLevelFromSection(section);
+                          if (secYear !== nextYear) {
+                            setSection(matchingSections.length === 1 ? matchingSections[0] : '');
+                          }
+                          setErrorMsg(null);
+                        }}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        <option value="">-- Select Year Level --</option>
+                        {CAMPUS_YEAR_LEVELS.map(yr => (
+                          <option key={yr} value={yr}>
+                            {yr}
+                          </option>
+                        ))}
+                      </select>
+                      {matchedFilteredSection && expectedYear === yearLevel && (
+                        <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
+                          Linked to section <span className="font-mono">{matchedFilteredSection}</span>
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label htmlFor="popup-update-section" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        Section *
+                      </label>
+                      <select
+                        id="popup-update-section"
+                        value={matchedFilteredSection}
+                        disabled={availableSections.length === 0 || yearHasNoSections}
+                        onChange={e => {
+                          const nextSec = e.target.value;
+                          const linkedYear = getYearLevelFromSection(nextSec);
+                          setSection(nextSec);
+                          if (linkedYear) {
+                            setYearLevel(linkedYear);
+                          }
+                          setErrorMsg(null);
+                        }}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {availableSections.length === 0 ? (
+                          <option value="">No sections available yet</option>
+                        ) : yearHasNoSections ? (
+                          <option value="">No {yearLevel} sections available yet</option>
+                        ) : (
+                          <>
+                            <option value="">
+                              {yearLevel ? `-- Select ${yearLevel} Section --` : '-- Select Your Section --'}
+                            </option>
+                            {filteredSections.map(sec => (
+                              <option key={sec} value={sec}>
+                                {sec}
+                              </option>
+                            ))}
+                          </>
+                        )}
+                      </select>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        {yearHasNoSections
+                          ? `No sections created for ${yearLevel} yet. Pick another Year Level.`
+                          : 'Section number (1–4) automatically links with your Year Level.'}
+                      </p>
+                    </div>
+                  </>
+                );
+              })()}
 
               <div className="pt-2 flex items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800">
                 <button
